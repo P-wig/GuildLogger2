@@ -123,6 +123,9 @@ Response (200):
 
 #### GET /api/auth/users/:discordId
 
+Returns the caller's own user record. `:discordId` must equal the authenticated user's ID;
+looking up another user is refused so accounts cannot be enumerated.
+
 Response (200):
 ```json
 {
@@ -131,6 +134,7 @@ Response (200):
 }
 ```
 
+Response (403): `:discordId` is not the authenticated user.
 Response (404): user not found.
 
 ### Guild and Bot Integration
@@ -160,7 +164,10 @@ Response (200):
 
 #### GET /api/guilds/discord
 
-Returns the authenticated user's Discord server list fetched from Discord using their stored access token.
+Returns the Discord servers the authenticated user could connect: those they own or hold
+Administrator or Manage Server on. Servers where they are an ordinary member are omitted,
+because connecting one makes the caller its GuildLogger owner. Fetched from Discord using the
+user's stored access token.
 
 If the stored access token has expired it is refreshed transparently before the call.
 
@@ -181,13 +188,14 @@ Response (502): Discord API unreachable.
 
 #### POST /api/guilds/connect
 
-Links a Discord server to the authenticated user's account. Verifies the user is a member of the guild on Discord before creating the record.
+Links a Discord server to the authenticated user's account and makes them its GuildLogger
+owner. The user must own the server or hold Administrator or Manage Server on it; being a
+member is not enough. The server name is taken from Discord, not from the request.
 
 Request body:
 ```json
 {
-  "guildId": "discord_guild_id",
-  "name": "My Server"
+  "guildId": "discord_guild_id"
 }
 ```
 
@@ -206,7 +214,8 @@ Response (200):
 
 Response (401): the stored Discord authorization was revoked and could not be refreshed
 (body carries `"reauth": true`).
-Response (403): user is not a member of the specified Discord guild.
+Response (403): user is not a member of the specified Discord guild, or is a member without
+ownership or the Administrator / Manage Server permission.
 Response (409): guild is already connected.
 
 #### DELETE /api/guilds/:guildId
@@ -225,6 +234,12 @@ Response (404): guild not found.
 #### GET /api/guilds/:guildId/bot/invite-url
 
 Returns the Discord OAuth2 URL to add the bot to the specified guild. The authenticated user must be the guild owner in GuildLogger.
+
+The URL requests the permissions the bot needs: Manage Channels, View Channels, Send Messages,
+Embed Links, Connect, Speak, Mute Members, Move Members and Manage Roles. Manage Roles is how
+Discord lets a bot edit channel permission overwrites, which event voice channels and the
+host's temporary lobby grant rely on. Guilds installed before this change must grant the bot's
+role those permissions by hand.
 
 Response (200):
 ```json
@@ -271,6 +286,11 @@ Response (502): Discord API unreachable or bot token invalid.
 Synchronizes Discord guild members into GuildLogger. No request body — the guild ID is taken from the URL.
 Only the guild owner can trigger a sync. Requires the member role to be configured first.
 
+The same sync also runs automatically every 15 minutes for every guild with the bot installed,
+because access tiers are derived from the mirrored roles: a role removed in Discord stops
+granting access here at the next pass. A sync that receives no members from Discord is
+treated as a failed fetch rather than as "everyone left", so it never wipes the roster.
+
 Response (200):
 ```json
 {
@@ -283,7 +303,7 @@ Response (401): missing, invalid, or expired token.
 Response (403): authenticated user does not own this guild.
 Response (404): guild not found.
 Response (422): member role not configured — call `PUT /api/guilds/:guildId/config` first.
-Response (502): failed to fetch members from Discord.
+Response (502): failed to fetch members from Discord, or Discord returned an empty member list.
 
 #### PUT /api/guilds/:guildId/config
 
@@ -424,6 +444,8 @@ Response (404): guild not found.
 #### GET /api/guilds/:guildId/dashboard
 
 Returns one aggregated dashboard payload from guild, members, events, and event_reports sources.
+Requires the guild owner or a synced, active guild member: the payload includes the member
+roster, role IDs and event summaries.
 
 Query parameters:
 - `leaderboardBy` (optional): `score` | `hosted` | `attended`. Default: `score`.
@@ -503,6 +525,7 @@ Response (200):
 
 Response (400): invalid `leaderboardBy`, `leaderboardLimit`, `inactiveDays`, `eventStart`, or `eventEnd`.
 Response (401): missing, invalid, or expired token.
+Response (403): caller is not the guild owner or a synced, active member of this guild.
 Response (404): guild not found.
 Response (500): failed to load one or more dashboard data sources.
 
@@ -561,8 +584,12 @@ Request body:
 - `eventType` (optional): one of the guild's configured event type names. Shown as the embed
   title and an Event Type field; omitted entirely when blank.
 - `eventDate` (required): RFC3339 timestamp for when the event occurred.
-- `participantIds` (optional): list of attendee Discord IDs.
+- `participantIds` (optional): list of attendee Discord IDs. Every ID must belong to a synced
+  member of the guild (IDs already on the log being edited are exempt, so history stays
+  editable after someone leaves). Duplicates are collapsed; at most 500 are accepted.
 - `hostDiscordId` (optional): Discord ID of the host. Defaults to the authenticated user.
+  Must be a synced member of the guild, or the caller.
+- `summary` is limited to 4000 characters.
 
 Response (200):
 ```json
@@ -581,9 +608,10 @@ Response (200):
 }
 ```
 
-Response (400): `summary` or `eventDate` missing or invalid.
+Response (400): `summary` or `eventDate` missing or invalid, `summary` or `participantIds` over the
+limits above, or a participant or host who is not a synced member of the guild.
 Response (401): missing, invalid, or expired token.
-Response (403): authenticated user is not the guild owner or an active guild member.
+Response (403): authenticated user is below the moderator tier.
 Response (404): guild not found.
 
 #### PUT /api/guilds/:guildId/event-logs/:logId
@@ -606,9 +634,10 @@ All fields follow the same rules as `POST /api/guilds/:guildId/event-logs`. Omit
 
 Response (200): `{ "ok": true }`
 
-Response (400): `summary` or `eventDate` missing or invalid.
+Response (400): `summary` or `eventDate` missing or invalid, or the same roster/size violations
+as `POST /api/guilds/:guildId/event-logs`.
 Response (401): missing, invalid, or expired token.
-Response (403): authenticated user is not the guild owner or an active guild member.
+Response (403): authenticated user is below the moderator tier.
 Response (404): guild or event log not found.
 
 #### DELETE /api/guilds/:guildId/event-logs/:logId
@@ -956,7 +985,11 @@ All notification endpoints require `Authorization: Bearer <token>`.
 
 #### POST /api/notifications/members/anniversaries/run
 
-Scans guild members for Discord join date anniversaries matching the guild's configured milestone years and posts a congratulatory message to the guild's configured notification channel for each match. Respects each member's `notificationsOptOut` preference.
+Posts a congratulatory message to the guild's configured notification channel for each member whose Discord join date anniversary matches a configured milestone year. Respects each member's `notificationsOptOut` preference. Requires the moderator tier or higher.
+
+Each guild runs at most once per UTC day, whether triggered here, by `/anniversary`, or by a
+future scheduler: the day is claimed atomically before anything is sent. A run that delivers
+nothing releases its claim so it can be retried.
 
 Request body:
 ```json
@@ -977,8 +1010,10 @@ Response (200):
 
 Response (200, disabled): `{ "ok": true, "notified": 0, "skipped": "milestone notifications are disabled for this guild" }`
 Response (200, none configured): `{ "ok": true, "notified": 0, "skipped": "no anniversary years configured" }`
+Response (200, already ran): `{ "ok": true, "notified": 0, "skipped": "anniversary notifications already ran today" }`
 Response (400): `guildId` missing or invalid.
 Response (401): missing, invalid, or expired token.
+Response (403): caller is not a moderator or owner of the guild.
 Response (404): guild not found.
 Response (422): no notification channel configured for this guild.
 Response (502): one or more Discord channel messages failed to send (partial success reported in `failed` array).
@@ -987,15 +1022,16 @@ Response (502): one or more Discord channel messages failed to send (partial suc
 
 #### POST /api/notifications/events/reminders/run
 
-Scans all open/active events whose `scheduledAt` falls within the next hour and that have at
+Scans the given guild's open/active events whose `scheduledAt` falls within the next hour and that have at
 least one "Maybe" RSVP, then sends a Discord DM reminder to every member in the event's
 `maybeIds` list who has not already received one (`reminderSentAt` is null). Sets
-`reminderSentAt` on each event after dispatching.
+`reminderSentAt` on each event after dispatching. Requires the moderator tier or higher, and
+only touches events belonging to `guildId`.
 
 Because only non-quick event types expose a Maybe button, quick events are never eligible.
 There is no event-type name filter.
 
-This also runs automatically on an hourly scheduler; the endpoint triggers a pass on demand.
+This also runs automatically on an hourly scheduler, which covers every guild; the endpoint triggers a pass for one guild on demand.
 
 Request body:
 ```json
@@ -1020,6 +1056,7 @@ Response (200):
 
 Response (400): `guildId` missing or invalid.
 Response (401): missing, invalid, or expired token.
+Response (403): caller is not a moderator or owner of the guild.
 Response (404): guild not found.
 
 ## Response Format Guidance

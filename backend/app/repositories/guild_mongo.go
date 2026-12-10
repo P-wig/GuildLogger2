@@ -100,6 +100,45 @@ func (r *MongoGuildRepository) FindByGuildIDs(ctx context.Context, guildIDs []st
 	return guilds, nil
 }
 
+func (r *MongoGuildRepository) FindBotInstalled(ctx context.Context) ([]Guild, error) {
+	cursor, err := db.GuildsCollection(r.database).Find(ctx, bson.M{"botInstalled": true})
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	var guilds []Guild
+	if err := cursor.All(ctx, &guilds); err != nil {
+		return nil, err
+	}
+	return guilds, nil
+}
+
+// ClaimAnniversaryRun matches only when lastRunDay differs from day (a missing field also
+// matches $ne), so exactly one concurrent caller wins a given day.
+func (r *MongoGuildRepository) ClaimAnniversaryRun(ctx context.Context, guildID, day string) (bool, error) {
+	const field = "notificationConfig.milestoneNotifications.lastRunDay"
+	result, err := db.GuildsCollection(r.database).UpdateOne(
+		ctx,
+		bson.M{"guildId": guildID, field: bson.M{"$ne": day}},
+		bson.M{"$set": bson.M{field: day}},
+	)
+	if err != nil {
+		return false, err
+	}
+	return result.MatchedCount > 0, nil
+}
+
+func (r *MongoGuildRepository) ReleaseAnniversaryRun(ctx context.Context, guildID, day string) error {
+	const field = "notificationConfig.milestoneNotifications.lastRunDay"
+	_, err := db.GuildsCollection(r.database).UpdateOne(
+		ctx,
+		bson.M{"guildId": guildID, field: day},
+		bson.M{"$unset": bson.M{field: ""}},
+	)
+	return err
+}
+
 func (r *MongoGuildRepository) Update(ctx context.Context, guildID string, guild *Guild) error {
 	guild.UpdatedAt = time.Now()
 	result := db.GuildsCollection(r.database).FindOneAndReplace(

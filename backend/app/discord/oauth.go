@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -172,6 +173,27 @@ type DiscordPartialGuild struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Icon string `json:"icon"`
+	// Owner and Permissions describe the *calling user's* standing in the guild.
+	Owner       bool   `json:"owner"`
+	Permissions string `json:"permissions"` // bitfield, serialized as a string by Discord
+}
+
+const (
+	permAdministrator = uint64(1 << 3)
+	permManageGuild   = uint64(1 << 5)
+)
+
+// CanManage reports whether the user owns the guild or holds Administrator or Manage Server.
+// Connecting a guild makes the caller its GuildLogger owner, so mere membership is not enough.
+func (g DiscordPartialGuild) CanManage() bool {
+	if g.Owner {
+		return true
+	}
+	perms, err := strconv.ParseUint(g.Permissions, 10, 64)
+	if err != nil {
+		return false
+	}
+	return perms&(permAdministrator|permManageGuild) != 0
 }
 
 func (c *OAuthClient) GetUserGuilds(ctx context.Context, accessToken string) ([]DiscordPartialGuild, error) {
@@ -218,6 +240,7 @@ func (c *OAuthClient) BotInviteURL(guildID, redirectURI string) string {
 	params := url.Values{}
 	params.Set("client_id", c.clientID)
 	params.Set("scope", "bot applications.commands")
+	params.Set("permissions", strconv.FormatInt(botInvitePermissions, 10))
 	params.Set("guild_id", guildID)
 	if redirectURI != "" {
 		params.Set("redirect_uri", redirectURI)

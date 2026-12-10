@@ -45,6 +45,7 @@ type eventDoc struct {
 	ClosedAt              *time.Time  `bson:"closedAt,omitempty"`
 	VoiceChannelID        string      `bson:"voiceChannelId,omitempty"`
 	VoiceMemberIDs        []string    `bson:"voiceMemberIds,omitempty"`
+	LobbyMoveChannelID    string      `bson:"lobbyMoveChannelId,omitempty"`
 	CreatedAt             time.Time   `bson:"createdAt"`
 	UpdatedAt             time.Time   `bson:"updatedAt"`
 }
@@ -104,6 +105,7 @@ func toEventDoc(event *Event) (*eventDoc, error) {
 		ClosedAt:              event.ClosedAt,
 		VoiceChannelID:        event.VoiceChannelID,
 		VoiceMemberIDs:        event.VoiceMemberIDs,
+		LobbyMoveChannelID:    event.LobbyMoveChannelID,
 		CreatedAt:             event.CreatedAt,
 		UpdatedAt:             event.UpdatedAt,
 	}, nil
@@ -146,6 +148,7 @@ func fromEventDoc(doc *eventDoc) (*Event, error) {
 		ClosedAt:              doc.ClosedAt,
 		VoiceChannelID:        doc.VoiceChannelID,
 		VoiceMemberIDs:        doc.VoiceMemberIDs,
+		LobbyMoveChannelID:    doc.LobbyMoveChannelID,
 		CreatedAt:             doc.CreatedAt,
 		UpdatedAt:             doc.UpdatedAt,
 	}, nil
@@ -482,6 +485,15 @@ func (r *MongoEventRepository) MarkReminderSent(ctx context.Context, eventID str
 		bson.M{"_id": eventID},
 		bson.M{"$set": bson.M{"reminderSentAt": sentAt, "updatedAt": time.Now()}},
 	)
+	return err
+}
+
+func (r *MongoEventRepository) SetLobbyMoveChannel(ctx context.Context, eventID, channelID string) error {
+	update := bson.M{"$set": bson.M{"lobbyMoveChannelId": channelID, "updatedAt": time.Now()}}
+	if channelID == "" {
+		update = bson.M{"$unset": bson.M{"lobbyMoveChannelId": ""}, "$set": bson.M{"updatedAt": time.Now()}}
+	}
+	_, err := db.EventsCollection(r.database).UpdateOne(ctx, bson.M{"_id": eventID}, update)
 	return err
 }
 

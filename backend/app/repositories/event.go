@@ -72,14 +72,17 @@ type Event struct {
 	Capacity              int         `bson:"capacity"                         json:"capacity"`
 	VoiceChannelID        string      `bson:"voiceChannelId,omitempty"          json:"voiceChannelId,omitempty"`
 	VoiceMemberIDs        []string    `bson:"voiceMemberIds,omitempty"          json:"voiceMemberIds,omitempty"`
-	CutoffAt              *time.Time  `bson:"cutoffAt,omitempty"               json:"cutoffAt,omitempty"`
-	ReminderSentAt        *time.Time  `bson:"reminderSentAt,omitempty"         json:"reminderSentAt,omitempty"`
-	ModMailSentAt         *time.Time  `bson:"modMailSentAt,omitempty"          json:"modMailSentAt,omitempty"`
-	ModMailCount          int         `bson:"modMailCount"                     json:"modMailCount"`
-	StartedAt             *time.Time  `bson:"startedAt,omitempty"              json:"startedAt,omitempty"`
-	ClosedAt              *time.Time  `bson:"closedAt,omitempty"               json:"closedAt,omitempty"`
-	CreatedAt             time.Time   `bson:"createdAt"                        json:"createdAt"`
-	UpdatedAt             time.Time   `bson:"updatedAt"                        json:"updatedAt"`
+	// LobbyMoveChannelID is the lobby channel on which the bot granted the host Move Members for
+	// this event. Non-empty means that grant is still outstanding and must be revoked.
+	LobbyMoveChannelID string     `bson:"lobbyMoveChannelId,omitempty"     json:"-"`
+	CutoffAt           *time.Time `bson:"cutoffAt,omitempty"               json:"cutoffAt,omitempty"`
+	ReminderSentAt     *time.Time `bson:"reminderSentAt,omitempty"         json:"reminderSentAt,omitempty"`
+	ModMailSentAt      *time.Time `bson:"modMailSentAt,omitempty"          json:"modMailSentAt,omitempty"`
+	ModMailCount       int        `bson:"modMailCount"                     json:"modMailCount"`
+	StartedAt          *time.Time `bson:"startedAt,omitempty"              json:"startedAt,omitempty"`
+	ClosedAt           *time.Time `bson:"closedAt,omitempty"               json:"closedAt,omitempty"`
+	CreatedAt          time.Time  `bson:"createdAt"                        json:"createdAt"`
+	UpdatedAt          time.Time  `bson:"updatedAt"                        json:"updatedAt"`
 }
 
 // EventRepository defines the contract for event data access operations.
@@ -141,6 +144,11 @@ type EventRepository interface {
 
 	// MarkReminderSent sets reminderSentAt on an event to record that reminders were dispatched.
 	MarkReminderSent(ctx context.Context, eventID string, sentAt time.Time) error
+
+	// SetLobbyMoveChannel records (or, with an empty channelID, clears) the lobby channel on which
+	// the host holds a bot-granted Move Members overwrite. Targeted $set so it cannot clobber
+	// concurrent RSVP writes the way a full Update would.
+	SetLobbyMoveChannel(ctx context.Context, eventID, channelID string) error
 
 	// TryRecordModMailSend atomically increments modMailCount when it is below limit and
 	// stamps modMailSentAt. Returns false when the limit has already been reached, which

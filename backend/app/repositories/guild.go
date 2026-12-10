@@ -42,6 +42,9 @@ type GuildMilestoneNotificationConfig struct {
 	AnniversaryYears      []int  `bson:"anniversaryYears"      json:"anniversaryYears"`
 	HostedEventCounts     []int  `bson:"hostedEventCounts"     json:"hostedEventCounts"`
 	AttendedEventCounts   []int  `bson:"attendedEventCounts"   json:"attendedEventCounts"`
+	// LastRunDay (UTC, YYYY-MM-DD) is the last day anniversary messages were sent, so
+	// repeated triggers on the same day cannot re-announce the same milestones.
+	LastRunDay string `bson:"lastRunDay,omitempty" json:"-"`
 }
 
 // GuildNotificationConfig stores guild-level communication settings.
@@ -92,6 +95,8 @@ type GuildRepository interface {
 	FindByGuildID(ctx context.Context, guildID string) (*Guild, error)
 	FindByOwnerDiscordID(ctx context.Context, ownerDiscordID string) ([]Guild, error)
 	FindByGuildIDs(ctx context.Context, guildIDs []string) ([]Guild, error)
+	// FindBotInstalled returns every guild the bot has been verified in.
+	FindBotInstalled(ctx context.Context) ([]Guild, error)
 	Update(ctx context.Context, guildID string, guild *Guild) error
 	Delete(ctx context.Context, guildID string) error
 
@@ -107,6 +112,12 @@ type GuildRepository interface {
 	UpdateConfigAndRoles(ctx context.Context, guildID string, cfg GuildStatusRoleConfig, roles []GuildRole) error
 	// UpdateEventConfig saves the guild's events channel ID and event type list.
 	UpdateEventConfig(ctx context.Context, guildID string, cfg GuildEventConfig) error
+
+	// ClaimAnniversaryRun atomically records day as the guild's last anniversary run.
+	// Returns false when that day was already recorded.
+	ClaimAnniversaryRun(ctx context.Context, guildID, day string) (bool, error)
+	// ReleaseAnniversaryRun clears a claim made for day so a run that delivered nothing can be retried.
+	ReleaseAnniversaryRun(ctx context.Context, guildID, day string) error
 
 	EnsureIndexes(ctx context.Context) error
 }

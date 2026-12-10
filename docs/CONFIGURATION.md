@@ -10,12 +10,12 @@ Configuration reference for GuildLogger2 (Go backend, React frontend, MongoDB, D
 | MONGO_URI | mongodb://localhost:27017 | No | MongoDB connection URI |
 | MONGO_DB | guildlogger | No | MongoDB database name |
 | CORS_ORIGINS | http://localhost:5173 | No | Comma-separated allowed CORS origins |
-| SECRET_KEY | — | **Yes** | JWT signing secret — use a strong random value |
+| SECRET_KEY | — | **Yes** | JWT signing secret — use a strong random value of at least 32 characters (a shorter value logs a startup warning) |
 | DISCORD_CLIENT_ID | — | **Yes** | Discord application client ID |
 | DISCORD_CLIENT_SECRET | — | **Yes** | Discord application client secret |
 | DISCORD_REDIRECT_URI | — | **Yes** | OAuth2 callback URL — must match frontend `/auth` route and Discord Developer Portal allowlist |
 | DISCORD_BOT_TOKEN | — | No | Bot token for Discord bot API calls |
-| DISCORD_PUBLIC_KEY | — | No | Ed25519 public key from the Discord Developer Portal — used to verify incoming interaction request signatures. If empty, signature verification is skipped (dev only). Required for production. |
+| DISCORD_PUBLIC_KEY | — | **Yes**, for slash commands and buttons | Ed25519 public key from the Discord Developer Portal — used to verify incoming interaction request signatures. If empty, **every interaction is rejected** (the endpoint fails closed) and a startup warning is logged. |
 | DISCORD_AUTH_BASE_URL | https://discord.com/api/oauth2 | No | Discord OAuth2 base URL |
 | DISCORD_API_BASE_URL | https://discord.com/api/v10 | No | Discord REST API base URL |
 | DISCORD_OAUTH_SCOPES | identify guilds | No | Space-separated OAuth2 scopes |

@@ -125,7 +125,7 @@ export const Guilds = () => {
     setConnectLoading(true);
     setConnectError(null);
     try {
-      await guildsApi.connectGuild({ guildId: selectedGuild.id, name: selectedGuild.name });
+      await guildsApi.connectGuild({ guildId: selectedGuild.id });
       closeDialog();
       fetchLinkedGuilds();
     } catch (err) {
@@ -231,7 +231,8 @@ export const Guilds = () => {
 
         {!discordLoading && !discordError && discordGuilds.length === 0 && (
           <Typography color="text.secondary">
-            All your Discord servers are already connected.
+            No servers available to connect. You can connect a server you own or have the Manage
+            Server permission on, and that isn't already connected.
           </Typography>
         )}
 

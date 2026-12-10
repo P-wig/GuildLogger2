@@ -17,7 +17,13 @@ import (
 
 type connectGuildPayload struct {
 	GuildID string `json:"guildId"`
-	Name    string `json:"name"`
+}
+
+// connectableGuild is the slice of a Discord guild the frontend needs to offer it for linking.
+type connectableGuild struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Icon string `json:"icon"`
 }
 
 type guildListItem struct {
@@ -43,6 +49,8 @@ func RegisterGuildsProtected(
 	oauthClient *discord.OAuthClient,
 	botClient *discord.BotClient,
 	tokenService *discord.TokenService,
+	syncService *discord.MemberSyncService,
+	events *discord.EventService,
 ) {
 	g.GET("/guilds", listGuildsHandler(guildRepo, memberRepo))
 	g.GET("/guilds/discord", listDiscordGuildsHandler(tokenService, oauthClient))
@@ -50,7 +58,7 @@ func RegisterGuildsProtected(
 	g.POST("/guilds/:guildId/bot/install", installBotHandler(guildRepo))
 	g.POST("/guilds/:guildId/bot/verify", verifyBotInstallHandler(guildRepo, botClient))
 	g.GET("/guilds/:guildId/members/sync-status", memberSyncStatusHandler(guildRepo, memberRepo))
-	g.POST("/guilds/:guildId/members/sync", syncMembersHandler(guildRepo, memberRepo, botClient))
+	g.POST("/guilds/:guildId/members/sync", syncMembersHandler(guildRepo, syncService))
 	g.POST("/guilds/:guildId/members/merge", mergeGuildMembersHandler(guildRepo, memberRepo, eventReportRepo))
 	g.GET("/guilds/:guildId/dashboard", guildDashboardHandler(guildRepo, memberRepo, eventRepo, eventReportRepo))
 	g.GET("/guilds/:guildId/bot/invite-url", botInviteURLHandler(guildRepo, oauthClient))
@@ -64,7 +72,7 @@ func RegisterGuildsProtected(
 	g.PUT("/guilds/:guildId/event-logs/:logId", updateGuildEventLogHandler(guildRepo, memberRepo, eventReportRepo, botClient))
 	g.DELETE("/guilds/:guildId/event-logs/:logId", deleteGuildEventLogHandler(guildRepo, memberRepo, eventReportRepo, botClient))
 	g.GET("/guilds/:guildId/active-events", listGuildActiveEventsHandler(guildRepo, memberRepo, eventRepo))
-	g.DELETE("/guilds/:guildId/active-events/:eventId", deleteGuildActiveEventHandler(guildRepo, memberRepo, eventRepo))
+	g.DELETE("/guilds/:guildId/active-events/:eventId", deleteGuildActiveEventHandler(guildRepo, memberRepo, eventRepo, events))
 }
 
 func listGuildsHandler(guildRepo repositories.GuildRepository, memberRepo repositories.MemberRepository) echo.HandlerFunc {
@@ -147,9 +155,8 @@ func connectGuildHandler(guildRepo repositories.GuildRepository, tokenService *d
 		}
 
 		in.GuildID = strings.TrimSpace(in.GuildID)
-		in.Name = strings.TrimSpace(in.Name)
-		if in.GuildID == "" || in.Name == "" {
-			return c.JSON(http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "guildId and name are required"})
+		if in.GuildID == "" {
+			return c.JSON(http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "guildId is required"})
 		}
 
 		ctx := c.Request().Context()
@@ -164,20 +171,25 @@ func connectGuildHandler(guildRepo repositories.GuildRepository, tokenService *d
 			return c.JSON(http.StatusBadGateway, map[string]interface{}{"ok": false, "error": "failed to verify guild membership"})
 		}
 
-		isMember := false
-		for _, dg := range discordGuilds {
-			if dg.ID == in.GuildID {
-				isMember = true
+		var target *discord.DiscordPartialGuild
+		for i := range discordGuilds {
+			if discordGuilds[i].ID == in.GuildID {
+				target = &discordGuilds[i]
 				break
 			}
 		}
-		if !isMember {
+		if target == nil {
 			return c.JSON(http.StatusForbidden, map[string]interface{}{"ok": false, "error": "you are not a member of this Discord guild"})
+		}
+		// Connecting makes the caller the GuildLogger owner, which unlocks configuration, member
+		// merge and deletion. Membership alone would let anyone claim any server they can join.
+		if !target.CanManage() {
+			return c.JSON(http.StatusForbidden, map[string]interface{}{"ok": false, "error": "only the server owner or a member with Manage Server permission can connect it"})
 		}
 
 		guild := &repositories.Guild{
 			GuildID:        in.GuildID,
-			Name:           in.Name,
+			Name:           target.Name,
 			OwnerDiscordID: claims.DiscordID,
 		}
 
@@ -320,7 +332,7 @@ func memberSyncStatusHandler(guildRepo repositories.GuildRepository, memberRepo 
 	}
 }
 
-func syncMembersHandler(guildRepo repositories.GuildRepository, memberRepo repositories.MemberRepository, botClient *discord.BotClient) echo.HandlerFunc {
+func syncMembersHandler(guildRepo repositories.GuildRepository, syncService *discord.MemberSyncService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		claims, ok := c.Get("user").(*session.Claims)
 		if !ok || claims == nil {
@@ -345,107 +357,19 @@ func syncMembersHandler(guildRepo repositories.GuildRepository, memberRepo repos
 			return c.JSON(http.StatusForbidden, map[string]interface{}{"ok": false, "error": "you do not own this guild"})
 		}
 
-		if guild.NotificationConfig.StatusRoles.ActiveRoleID == "" {
+		synced, err := syncService.SyncGuild(ctx, guild)
+		switch {
+		case err == nil:
+			return c.JSON(http.StatusOK, map[string]interface{}{"ok": true, "synced": synced})
+		case errors.Is(err, discord.ErrActiveRoleNotConfigured):
 			return c.JSON(http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "member role not configured: set a member role in the guild dashboard before syncing"})
-		}
-
-		// Derive filter and rank data from guild config once, before the member loop.
-		activeRoleID := guild.NotificationConfig.StatusRoles.ActiveRoleID
-		inactiveRoleID := guild.NotificationConfig.StatusRoles.InactiveRoleID
-
-		// Ranked roles are stored sorted by position descending (highest first) from UpsertRole.
-		var rankedRoles []repositories.GuildRole
-		for _, r := range guild.Roles {
-			if r.Type == repositories.GuildRoleTypeRanked {
-				rankedRoles = append(rankedRoles, r)
-			}
-		}
-
-		discordMembers, err := botClient.GetGuildMembers(ctx, guildID)
-		if err != nil {
+		case errors.Is(err, discord.ErrDiscordFetchFailed):
+			c.Logger().Errorf("member sync %s: %v", guildID, err)
 			return c.JSON(http.StatusBadGateway, map[string]interface{}{"ok": false, "error": "failed to fetch guild members from Discord"})
+		default:
+			c.Logger().Errorf("member sync %s: %v", guildID, err)
+			return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "failed to sync members"})
 		}
-
-		// Track every Discord ID that passes the filter and gets upserted.
-		syncedIDs := make(map[string]struct{}, len(discordMembers))
-
-		synced := 0
-		for _, dm := range discordMembers {
-			if dm.User == nil || dm.User.ID == "" {
-				continue
-			}
-
-			// O(1) role lookup set for this member.
-			memberRoleSet := make(map[string]struct{}, len(dm.Roles))
-			for _, rid := range dm.Roles {
-				memberRoleSet[rid] = struct{}{}
-			}
-
-			// Determine guild membership status by role.
-			// The active role is the baseline — anyone without it is not a guild member.
-			// Members who also hold the inactive role are considered retired.
-			if _, hasActive := memberRoleSet[activeRoleID]; !hasActive {
-				continue
-			}
-
-			memberStatus := repositories.MemberStatusActive
-			if inactiveRoleID != "" {
-				if _, hasInactive := memberRoleSet[inactiveRoleID]; hasInactive {
-					memberStatus = repositories.MemberStatusInactive
-				}
-			}
-
-			// Resolve highest-position ranked role the member holds.
-			rankedRoleID := ""
-			for _, rr := range rankedRoles {
-				if _, has := memberRoleSet[rr.DiscordRoleID]; has {
-					rankedRoleID = rr.DiscordRoleID
-					break
-				}
-			}
-
-			// Prefer server nick > global display name > username for display.
-			displayName := dm.User.Username
-			if dm.User.GlobalName != "" {
-				displayName = dm.User.GlobalName
-			}
-			if dm.Nick != "" {
-				displayName = dm.Nick
-			}
-
-			if err := memberRepo.Upsert(ctx, &repositories.Member{
-				GuildID:         guildID,
-				DiscordID:       dm.User.ID,
-				Username:        displayName,
-				AvatarHash:      dm.User.Avatar,
-				RoleIDs:         dm.Roles,
-				Status:          memberStatus,
-				RankedRoleID:    rankedRoleID,
-				DiscordJoinedAt: dm.JoinedAt,
-			}); err != nil {
-				return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "failed to upsert member"})
-			}
-
-			// Record that this member is confirmed present in Discord.
-			syncedIDs[dm.User.ID] = struct{}{}
-			synced++
-		}
-
-		// Reconcile: any member in our DB that Discord did not return (or who no
-		// longer holds a qualifying role) is no longer a guild member — remove them.
-		storedMembers, err := memberRepo.FindByGuildID(ctx, guildID)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "database error"})
-		}
-		for _, m := range storedMembers {
-			if _, stillPresent := syncedIDs[m.DiscordID]; !stillPresent {
-				if err := memberRepo.Delete(ctx, guildID, m.DiscordID); err != nil {
-					return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "failed to remove departed member"})
-				}
-			}
-		}
-
-		return c.JSON(http.StatusOK, map[string]interface{}{"ok": true, "synced": synced})
 	}
 }
 
@@ -457,8 +381,11 @@ func guildDashboardHandler(
 ) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		guildID := strings.TrimSpace(c.Param("guildId"))
-		if guildID == "" {
-			return c.JSON(http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "guildId is required"})
+		// Authorize before anything else: the dashboard exposes member rosters, role IDs and
+		// event summaries, none of which a non-member may read.
+		guild, _, resp := authorizeGuild(c, guildRepo, memberRepo, guildID, tierMember)
+		if resp != nil {
+			return resp
 		}
 
 		leaderboardBy := strings.ToLower(strings.TrimSpace(c.QueryParam("leaderboardBy")))
@@ -514,14 +441,6 @@ func guildDashboardHandler(
 		// memberSearch intentionally left client-side for now per design.
 
 		ctx := c.Request().Context()
-
-		guild, err := guildRepo.FindByGuildID(ctx, guildID)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "database error"})
-		}
-		if guild == nil {
-			return c.JSON(http.StatusNotFound, map[string]interface{}{"ok": false, "error": "guild not found"})
-		}
 
 		// One-shot activity map from event_reports (source of truth).
 		activityList, err := eventReportRepo.GetGuildMemberActivity(ctx, guildID)
@@ -692,7 +611,15 @@ func listDiscordGuildsHandler(tokenService *discord.TokenService, oauthClient *d
 			return c.JSON(http.StatusBadGateway, map[string]interface{}{"ok": false, "error": "failed to fetch Discord guilds"})
 		}
 
-		return c.JSON(http.StatusOK, map[string]interface{}{"ok": true, "guilds": guilds})
+		// Only servers the caller could actually connect are offered.
+		connectable := make([]connectableGuild, 0, len(guilds))
+		for _, g := range guilds {
+			if g.CanManage() {
+				connectable = append(connectable, connectableGuild{ID: g.ID, Name: g.Name, Icon: g.Icon})
+			}
+		}
+
+		return c.JSON(http.StatusOK, map[string]interface{}{"ok": true, "guilds": connectable})
 	}
 }
 
@@ -1001,13 +928,15 @@ const (
 
 // getGuildMemberTier returns the caller's access tier for a guild.
 // Owner → tierOwner; moderator-role holder → tierModerator;
-// any other synced member → tierMember; not a member → tierNone.
+// any other synced active member → tierMember; everyone else → tierNone.
+// Inactive members hold no access: the sync marks them inactive precisely because they have
+// left the community, and their mirrored roles may be stale.
 func getGuildMemberTier(ctx context.Context, memberRepo repositories.MemberRepository, guildID string, guild *repositories.Guild, discordID string) memberTier {
 	if guild.OwnerDiscordID == discordID {
 		return tierOwner
 	}
 	m, err := memberRepo.FindByGuildAndDiscordID(ctx, guildID, discordID)
-	if err != nil || m == nil {
+	if err != nil || m == nil || m.Status != repositories.MemberStatusActive {
 		return tierNone
 	}
 	modRoleIDs := guild.NotificationConfig.StatusRoles.ModeratorRoleIDs
@@ -1229,8 +1158,12 @@ func createGuildEventLogHandler(guildRepo repositories.GuildRepository, memberRe
 			return c.JSON(http.StatusForbidden, map[string]interface{}{"ok": false, "error": "access denied"})
 		}
 
-		if in.ParticipantIDs == nil {
-			in.ParticipantIDs = []string{}
+		participants, problem, err := validateManualLogInput(ctx, memberRepo, guildID, claims.DiscordID, hostID, in.Summary, in.ParticipantIDs, nil)
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "database error"})
+		}
+		if problem != "" {
+			return c.JSON(http.StatusBadRequest, map[string]interface{}{"ok": false, "error": problem})
 		}
 
 		report := &repositories.EventReport{
@@ -1239,7 +1172,7 @@ func createGuildEventLogHandler(guildRepo repositories.GuildRepository, memberRe
 			HostDiscordID:        hostID,
 			EventType:            strings.TrimSpace(in.EventType),
 			EventDate:            in.EventDate,
-			ParticipantIDs:       in.ParticipantIDs,
+			ParticipantIDs:       participants,
 			Summary:              in.Summary,
 			SubmittedByDiscordID: claims.DiscordID,
 		}
@@ -1316,8 +1249,13 @@ func updateGuildEventLogHandler(guildRepo repositories.GuildRepository, memberRe
 		if hostID == "" {
 			hostID = claims.DiscordID
 		}
-		if in.ParticipantIDs == nil {
-			in.ParticipantIDs = []string{}
+		carriedOver := append([]string{existing.HostDiscordID}, existing.ParticipantIDs...)
+		participants, problem, err := validateManualLogInput(ctx, memberRepo, guildID, claims.DiscordID, hostID, in.Summary, in.ParticipantIDs, carriedOver)
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "database error"})
+		}
+		if problem != "" {
+			return c.JSON(http.StatusBadRequest, map[string]interface{}{"ok": false, "error": problem})
 		}
 
 		// An omitted eventType keeps the existing value rather than clearing it.
@@ -1330,7 +1268,7 @@ func updateGuildEventLogHandler(guildRepo repositories.GuildRepository, memberRe
 			HostDiscordID:  hostID,
 			EventType:      eventType,
 			EventDate:      in.EventDate,
-			ParticipantIDs: in.ParticipantIDs,
+			ParticipantIDs: participants,
 			Summary:        in.Summary,
 		}
 		if err := reportRepo.Update(ctx, logID, report); err != nil {
@@ -1344,7 +1282,7 @@ func updateGuildEventLogHandler(guildRepo repositories.GuildRepository, memberRe
 		updated.HostDiscordID = hostID
 		updated.EventType = eventType
 		updated.EventDate = in.EventDate
-		updated.ParticipantIDs = in.ParticipantIDs
+		updated.ParticipantIDs = participants
 		updated.Summary = in.Summary
 		capturedChannelID := guild.EventConfig.LogsChannelID
 		capturedLogger := c.Logger()
@@ -1451,7 +1389,7 @@ func listGuildActiveEventsHandler(guildRepo repositories.GuildRepository, member
 	}
 }
 
-func deleteGuildActiveEventHandler(guildRepo repositories.GuildRepository, memberRepo repositories.MemberRepository, eventRepo repositories.EventRepository) echo.HandlerFunc {
+func deleteGuildActiveEventHandler(guildRepo repositories.GuildRepository, memberRepo repositories.MemberRepository, eventRepo repositories.EventRepository, events *discord.EventService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		claims, ok := c.Get("user").(*session.Claims)
 		if !ok || claims == nil {
@@ -1480,6 +1418,8 @@ func deleteGuildActiveEventHandler(guildRepo repositories.GuildRepository, membe
 		if event == nil || event.GuildID != guildID {
 			return c.JSON(http.StatusNotFound, map[string]interface{}{"ok": false, "error": "event not found"})
 		}
+		// Deleting the record would orphan the host's temporary lobby permission.
+		events.RevokeLobbyMove(ctx, event, c.Logger())
 		if err := eventRepo.Delete(ctx, eventID); err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "failed to delete event"})
 		}

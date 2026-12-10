@@ -18,6 +18,12 @@ import (
 	"github.com/P-wig/GuildLogger2/backend/app/routes"
 )
 
+const (
+	minSecretKeyLength = 32
+	// memberSyncInterval bounds how long a role change in Discord can go unnoticed here.
+	memberSyncInterval = 15 * time.Minute
+)
+
 // CreateApp builds and configures the Echo web server instance for the backend.
 //
 // Responsibilities in this file:
@@ -61,6 +67,13 @@ func CreateApp() (*echo.Echo, func() error, error) {
 
 	e := echo.New()
 	e.Logger.SetLevel(gommonlog.INFO)
+
+	if len(cfg.SecretKey) < minSecretKeyLength {
+		e.Logger.Warnf("SECRET_KEY is shorter than %d characters; use a long random value in production", minSecretKeyLength)
+	}
+	if cfg.DiscordPublicKey == "" {
+		e.Logger.Warnf("DISCORD_PUBLIC_KEY is not set: every Discord interaction (slash commands and buttons) will be rejected")
+	}
 
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
@@ -165,11 +178,15 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	statsService := discord.NewStatsService(memberRepo, guildRepo)
 	// tokenService keeps stored Discord OAuth tokens usable, refreshing them on expiry.
 	tokenService := discord.NewTokenService(userRepo, oauthClient)
+	// notificationService sends guild-wide announcements for both transports.
+	notificationService := discord.NewNotificationService(guildRepo, memberRepo, botClient)
+	// memberSyncService mirrors Discord members and roles; access tiers are derived from them.
+	memberSyncService := discord.NewMemberSyncService(guildRepo, memberRepo, botClient)
 
 	// Register Discord interaction webhook.
 	// POST /api/interactions handles slash command responses, modal submits, and button clicks.
 	// Authenticated via Ed25519 signature (not JWT) — must be registered before the JWT group.
-	interactionHandler := discord.NewInteractionHandler(guildRepo, memberRepo, eventsRepo, eventReportRepo, botClient, eventService, statsService, cfg.DiscordPublicKey, cfg.SecretKey, cfg.AppURL)
+	interactionHandler := discord.NewInteractionHandler(guildRepo, memberRepo, eventsRepo, eventReportRepo, botClient, eventService, statsService, notificationService, cfg.DiscordPublicKey, cfg.SecretKey, cfg.AppURL)
 	routes.RegisterInteractions(e, interactionHandler)
 
 	// jwtMiddleware guards any route group that requires an authenticated session.
@@ -186,10 +203,10 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	// Protected routes: JWT middleware is enforced by the `protected` group.
 	// Add new authenticated endpoints here as new route files are created.
 	routes.RegisterAuthProtected(protected, userRepo)
-	routes.RegisterGuildsProtected(protected, guildRepo, memberRepo, eventsRepo, eventReportRepo, oauthClient, botClient, tokenService)
+	routes.RegisterGuildsProtected(protected, guildRepo, memberRepo, eventsRepo, eventReportRepo, oauthClient, botClient, tokenService, memberSyncService, eventService)
 	routes.RegisterEventsProtected(protected, eventsRepo, eventReportRepo, guildRepo, memberRepo, botClient, eventService)
 	routes.RegisterMembersProtected(protected, guildRepo, memberRepo, statsService)
-	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, botClient, eventsRepo)
+	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, botClient, eventsRepo, notificationService)
 
 	// Start the hourly reminder scheduler. It aligns its first tick to the top of
 	// the next clock hour so reminders always fire on the hour boundary regardless
@@ -197,6 +214,9 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	// the goroutine cleanly on shutdown.
 	schedulerCtx, schedulerCancel := context.WithCancel(context.Background())
 	routes.StartReminderScheduler(schedulerCtx, eventsRepo, botClient, e.Logger)
+	// Re-sync member roles periodically so a role removed in Discord cannot keep granting
+	// access here until an owner remembers to press Sync.
+	memberSyncService.Start(schedulerCtx, memberSyncInterval, e.Logger)
 
 	cleanup := func() error {
 		schedulerCancel()

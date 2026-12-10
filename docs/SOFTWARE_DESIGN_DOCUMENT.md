@@ -22,7 +22,7 @@ GuildLogger2 uses a web frontend and API backend with MongoDB persistence and Di
 
 - app/config: environment configuration
 - app/db: Mongo connection and collection accessors
-- app/discord: Discord OAuth2 client, bot API client, interaction webhook handlers, the shared event lifecycle service, the member stats read model, and the OAuth token refresh service
+- app/discord: Discord OAuth2 client, bot API client, interaction webhook handlers, the shared event lifecycle service, the member stats read model, the OAuth token refresh service, the guild-wide notification service, and the member sync service
 - app/middleware: JWT validation middleware
 - app/repositories: data access interfaces and MongoDB implementations
 - app/routes: HTTP route modules
@@ -152,13 +152,68 @@ additionally resolves a membership tier via `getGuildMemberTier`:
 
 | Tier | Source | Grants |
 |---|---|---|
-| `none` | not a synced member | no access |
+| `none` | not a synced member, or a member marked inactive | no access |
 | `member` | synced active member | read guild data, RSVP, run the lifecycle on events they host |
-| `moderator` | holds a role in `moderatorRoleIds` | write event logs, send mod mail |
+| `moderator` | holds a role in `moderatorRoleIds` | write event logs, send mod mail, trigger notification runs |
 | `owner` | guild owner | full access including configuration |
 
 Host-only actions (start, end, abort, close-channel) check event ownership on top of the
-tier check. A valid session alone is never sufficient to reach another guild's data.
+tier check. A valid session alone is never sufficient to reach another guild's data. This
+includes the dashboard, which exposes the member roster and event summaries and therefore
+requires at least `member`.
+
+**Where ownership comes from.** Everything above `member` hangs off `OwnerDiscordID`, so
+connecting a guild is the highest-value step to attack. `POST /api/guilds/connect` therefore
+requires the caller to own the Discord server or hold Administrator or Manage Server on it —
+Discord reports both in the `guilds` OAuth scope — rather than merely belong to it. The
+guild name comes from that same Discord response, not from the client.
+
+**How fresh tiers are.** A member's tier is computed from role IDs mirrored from Discord by
+`discord.MemberSyncService`, so a role removed in Discord keeps granting access until the next
+sync. The sync therefore runs on demand (owner-triggered) *and* every 15 minutes for each
+guild with the bot installed. A sync that receives zero members from Discord is treated as a
+failed fetch: the bot is itself a member, so an empty list means the fetch is broken, and
+reconciling against it would delete the whole roster.
+
+**Tokens.** Session JWTs are pinned to HS256. A token with no `discordId`, or carrying the
+`event_log` subject, is rejected as a session — otherwise an event-log token would parse as a
+session with an empty identity. `GET /api/auth/users/:discordId` is self-only.
+
+**Interaction webhook.** `POST /api/interactions` is authenticated by Discord's Ed25519
+signature and fails closed: without `DISCORD_PUBLIC_KEY` every request is rejected, because an
+unsigned endpoint would let anyone act as any Discord user. Signatures older than five
+minutes are refused so a captured request cannot be replayed.
+
+**Manual notifications.** `discord.NotificationService` sends guild-wide announcements for
+both transports. Anniversary runs are claimed once per guild per UTC day before anything is
+sent, so neither the REST endpoint nor `/anniversary` can be used to repeat them. The REST
+triggers require the `moderator` tier and the reminders trigger is scoped to the caller's
+guild; the hourly scheduler is the only thing that spans guilds.
+
+### Event Voice Permissions
+
+When an event starts the bot creates a voice channel and gives the host a member-type
+permission overwrite on it: View, Connect, Speak, Mute Members and Move Members.
+
+The host also needs Move Members on the **lobby** channel to drag people from there into the
+event channel, since Discord evaluates that permission per channel. That grant is temporary
+and tracked on the event as `lobbyMoveChannelId`:
+
+- granted by `EventService.GrantLobbyMove` when the event starts;
+- revoked by `RevokeLobbyMove` when the event ends, when the channel is closed, and when a
+  moderator deletes the event record;
+- only the Move Members bit is added and removed, so any other overwrite the owner set for
+  that member survives, and an explicit deny is never overridden;
+- if the same host has another live event the grant is handed to it instead of being removed,
+  so ending one event cannot strip them mid-way through another.
+
+The ledger lives on the event because the lobby channel comes from guild config, which the
+owner can change mid-event. If a revoke fails the ledger entry is kept and the error logged, so
+the next lifecycle step retries; the residual risk is a host keeping Move Members on the lobby
+if Discord is unreachable for every attempt, in which case the log names the user and channel.
+
+The bot can only grant permissions it holds and can only edit channel overwrites with Manage
+Roles, so the invite URL requests the full set (see `GET /api/guilds/:guildId/bot/invite-url`).
 
 ### Data Access Layering
 

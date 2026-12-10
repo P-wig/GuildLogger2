@@ -157,13 +157,29 @@ func logoutHandler() echo.HandlerFunc {
 	}
 }
 
+// getUserByDiscordIDHandler returns the caller's own user record. Looking up other users
+// would let any logged-in account enumerate who has signed up.
 func getUserByDiscordIDHandler(userRepo repositories.UserRepository) echo.HandlerFunc {
 	return func(c echo.Context) error {
+		claims, ok := c.Get("user").(*session.Claims)
+		if !ok || claims == nil {
+			return c.JSON(http.StatusUnauthorized, map[string]interface{}{
+				"ok":    false,
+				"error": "missing session",
+			})
+		}
+
 		discordID := strings.TrimSpace(c.Param("discordId"))
 		if discordID == "" {
 			return c.JSON(http.StatusBadRequest, map[string]interface{}{
 				"ok":    false,
 				"error": "discordId is required",
+			})
+		}
+		if discordID != claims.DiscordID {
+			return c.JSON(http.StatusForbidden, map[string]interface{}{
+				"ok":    false,
+				"error": "access denied",
 			})
 		}
 

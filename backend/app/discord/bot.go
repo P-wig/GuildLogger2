@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -406,11 +407,22 @@ func (c *BotClient) EditMessage(ctx context.Context, channelID, messageID, conte
 
 // Discord permission bitfield constants used for voice-channel overwrites.
 const (
-	permViewChannel = int64(1 << 10) // 1024
-	permConnect     = int64(1 << 20) // 1048576
-	permSpeak       = int64(1 << 21) // 2097152
-	permMoveMembers = int64(1 << 24) // 16777216
+	permManageChannels = int64(1 << 4)  // 16
+	permViewChannel    = int64(1 << 10) // 1024
+	permSendMessages   = int64(1 << 11) // 2048
+	permEmbedLinks     = int64(1 << 14) // 16384
+	permConnect        = int64(1 << 20) // 1048576
+	permSpeak          = int64(1 << 21) // 2097152
+	permMuteMembers    = int64(1 << 22) // 4194304
+	permMoveMembers    = int64(1 << 24) // 16777216
+	permManageRoles    = int64(1 << 28) // 268435456
 )
+
+// botInvitePermissions is what the bot needs to run events. Manage Roles is required because
+// Discord only lets a bot edit channel permission overwrites with it, and a bot can only grant
+// permissions it holds itself, so the host-facing bits are listed too.
+const botInvitePermissions = permManageChannels | permViewChannel | permSendMessages | permEmbedLinks |
+	permConnect | permSpeak | permMuteMembers | permMoveMembers | permManageRoles
 
 // channelOverwrite is a Discord permission overwrite object.
 // id is a role ID (type 0) or member ID (type 1).
@@ -422,12 +434,12 @@ type channelOverwrite struct {
 }
 
 // CreateEventVoiceChannel creates a private voice channel inside the given category.
-// The host is granted VIEW_CHANNEL + CONNECT + SPEAK + MOVE_MEMBERS.
+// The host is granted VIEW_CHANNEL + CONNECT + SPEAK + MUTE_MEMBERS + MOVE_MEMBERS.
 // @everyone is denied CONNECT (so they can see the channel but cannot join), which
 // also lets the bot query voice states in the channel via the REST API.
 // Returns the new channel ID.
 func (c *BotClient) CreateEventVoiceChannel(ctx context.Context, guildID, name, categoryID, hostDiscordID string) (string, error) {
-	hostPerms := permViewChannel | permConnect | permSpeak | permMoveMembers
+	hostPerms := permViewChannel | permConnect | permSpeak | permMuteMembers | permMoveMembers
 	overwrites := []channelOverwrite{
 		{
 			ID:    guildID, // @everyone role has the same ID as the guild
@@ -613,6 +625,101 @@ func (c *BotClient) DeleteChannel(ctx context.Context, channelID string) error {
 		return fmt.Errorf("delete channel failed: status %d body %s", resp.StatusCode, string(raw))
 	}
 	return nil
+}
+
+// MemberOverwrite is a member's allow/deny permission bitfields on a single channel.
+type MemberOverwrite struct {
+	Allow uint64
+	Deny  uint64
+}
+
+// GetMemberOverwrite returns the member-type permission overwrite for userID on a channel,
+// or nil when the member has none.
+func (c *BotClient) GetMemberOverwrite(ctx context.Context, channelID, userID string) (*MemberOverwrite, error) {
+	status, raw, err := c.doJSON(ctx, http.MethodGet, "/channels/"+channelID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("get channel failed: status %d body %s", status, string(raw))
+	}
+	var ch struct {
+		PermissionOverwrites []channelOverwrite `json:"permission_overwrites"`
+	}
+	if err := json.Unmarshal(raw, &ch); err != nil {
+		return nil, fmt.Errorf("parse channel: %w", err)
+	}
+	for _, ow := range ch.PermissionOverwrites {
+		if ow.ID != userID || ow.Type != 1 {
+			continue
+		}
+		allow, aErr := strconv.ParseUint(ow.Allow, 10, 64)
+		deny, dErr := strconv.ParseUint(ow.Deny, 10, 64)
+		if aErr != nil || dErr != nil {
+			return nil, fmt.Errorf("parse overwrite bitfields for %s", userID)
+		}
+		return &MemberOverwrite{Allow: allow, Deny: deny}, nil
+	}
+	return nil, nil
+}
+
+// SetMemberOverwrite creates or replaces a member's permission overwrite on a channel.
+func (c *BotClient) SetMemberOverwrite(ctx context.Context, channelID, userID string, ow MemberOverwrite) error {
+	status, raw, err := c.doJSON(ctx, http.MethodPut, "/channels/"+channelID+"/permissions/"+userID, map[string]interface{}{
+		"type":  1,
+		"allow": strconv.FormatUint(ow.Allow, 10),
+		"deny":  strconv.FormatUint(ow.Deny, 10),
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusOK {
+		return fmt.Errorf("set channel overwrite failed: status %d body %s", status, string(raw))
+	}
+	return nil
+}
+
+// DeleteOverwrite removes a permission overwrite. A 404 counts as success because the
+// desired end state (no overwrite) already holds.
+func (c *BotClient) DeleteOverwrite(ctx context.Context, channelID, overwriteID string) error {
+	status, raw, err := c.doJSON(ctx, http.MethodDelete, "/channels/"+channelID+"/permissions/"+overwriteID, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusOK && status != http.StatusNotFound {
+		return fmt.Errorf("delete channel overwrite failed: status %d body %s", status, string(raw))
+	}
+	return nil
+}
+
+// doJSON sends a bot-authenticated request with an optional JSON body and returns the raw response.
+func (c *BotClient) doJSON(ctx context.Context, method, path string, body interface{}) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.apiBaseURL+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bot "+c.botToken)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, raw, nil
 }
 
 // DeleteMessage removes a channel message. A 404 is treated as success since the

@@ -265,6 +265,7 @@ func (s *EventService) ApplyStartEffects(ctx context.Context, event *repositorie
 				event = fresh
 			}
 			_ = s.bot.MoveGuildMember(ctx, event.GuildID, event.HostDiscordID, vcID)
+			s.GrantLobbyMove(ctx, event, guild.EventConfig.LobbyChannelID, logger)
 		}
 	}
 
@@ -310,6 +311,9 @@ func (s *EventService) EndEvent(ctx context.Context, eventID, guildID, actorID s
 // ApplyEndEffects snapshots the voice roster if the start goroutine had not yet written
 // VoiceChannelID, then refreshes the announcement so Close Channel becomes enabled.
 func (s *EventService) ApplyEndEffects(ctx context.Context, event *repositories.Event, logger Logger) {
+	// Hosts only need to drag members while the event runs; closing the channel is done by the bot.
+	s.RevokeLobbyMove(ctx, event, logger)
+
 	if event.VoiceChannelID == "" {
 		if fresh, err := s.eventRepo.FindByID(ctx, event.ID); err == nil && fresh != nil && fresh.VoiceChannelID != "" {
 			candidates := append(append([]string{}, fresh.AttendingIDs...), fresh.MaybeIDs...)
@@ -355,6 +359,9 @@ func (s *EventService) ApplyCloseChannelEffects(ctx context.Context, event *repo
 			logger.Errorf("close channel: delete event %s: %v", event.ID, err)
 		}
 	}()
+
+	// Backstop for an End that never revoked, so the grant cannot outlive the event record.
+	s.RevokeLobbyMove(ctx, event, logger)
 
 	if event.VoiceChannelID == "" {
 		return
@@ -425,6 +432,125 @@ func (s *EventService) ApplyAbortEffects(ctx context.Context, event *repositorie
 		cancelledContent(event), []Embed{buildCancelledEmbed(event)}, []ActionRow{}); err != nil {
 		logger.Errorf("abort: EditMessage %s: %v", event.AnnouncementMessageID, err)
 	}
+}
+
+// lobbyMoveBit is the only permission granted to hosts on the lobby channel.
+const lobbyMoveBit = uint64(permMoveMembers)
+
+// GrantLobbyMove gives the host Move Members on the lobby channel so they can drag people
+// from the lobby into their event channel. The grant is temporary: it is recorded on the
+// event and revoked by RevokeLobbyMove when the event ends or is deleted.
+//
+// An existing overwrite is respected rather than overridden: an explicit deny is left alone,
+// and a bit that is already allowed is not ours to revoke later.
+func (s *EventService) GrantLobbyMove(ctx context.Context, event *repositories.Event, lobbyID string, logger Logger) {
+	if lobbyID == "" {
+		return
+	}
+	current, err := s.bot.GetMemberOverwrite(ctx, lobbyID, event.HostDiscordID)
+	if err != nil {
+		logger.Errorf("lobby grant: read overwrite for %s on %s: %v", event.HostDiscordID, lobbyID, err)
+		return
+	}
+	var ow MemberOverwrite
+	if current != nil {
+		ow = *current
+	}
+	if ow.Deny&lobbyMoveBit != 0 {
+		logger.Infof("lobby grant: Move Members is explicitly denied to %s on %s — leaving it", event.HostDiscordID, lobbyID)
+		return
+	}
+	if ow.Allow&lobbyMoveBit != 0 {
+		return
+	}
+
+	ow.Allow |= lobbyMoveBit
+	if err := s.bot.SetMemberOverwrite(ctx, lobbyID, event.HostDiscordID, ow); err != nil {
+		logger.Errorf("lobby grant: set overwrite for %s on %s (the bot needs Manage Roles and Move Members): %v", event.HostDiscordID, lobbyID, err)
+		return
+	}
+	if err := s.eventRepo.SetLobbyMoveChannel(ctx, event.ID, lobbyID); err != nil {
+		// Without the ledger entry nothing would ever revoke the grant, so undo it now.
+		logger.Errorf("lobby grant: record grant for event %s: %v", event.ID, err)
+		if rErr := s.removeLobbyMoveBit(ctx, lobbyID, event.HostDiscordID); rErr != nil {
+			logger.Errorf("lobby grant: rollback failed — remove Move Members for %s on channel %s manually: %v", event.HostDiscordID, lobbyID, rErr)
+		}
+		return
+	}
+
+	// End or delete may have run while this goroutine was still working, before the ledger
+	// existed for them to act on.
+	if fresh, fErr := s.eventRepo.FindByID(ctx, event.ID); fErr == nil && (fresh == nil || fresh.Status != repositories.EventStatusActive) {
+		s.RevokeLobbyMove(ctx, event, logger)
+	}
+}
+
+// RevokeLobbyMove removes the Move Members grant made by GrantLobbyMove, if one is outstanding.
+// If the same host is running another live event the grant is handed to that event instead,
+// so ending one event cannot strip the host mid-way through another.
+// Failures are logged and the ledger entry kept, so later lifecycle steps retry.
+func (s *EventService) RevokeLobbyMove(ctx context.Context, event *repositories.Event, logger Logger) {
+	fresh, err := s.eventRepo.FindByID(ctx, event.ID)
+	if err != nil {
+		logger.Errorf("lobby revoke: load event %s: %v", event.ID, err)
+		return
+	}
+	if fresh == nil {
+		fresh = event
+	}
+	lobbyID := fresh.LobbyMoveChannelID
+	if lobbyID == "" {
+		return
+	}
+
+	siblings, err := s.eventRepo.FindByGuildID(ctx, fresh.GuildID)
+	if err != nil {
+		logger.Errorf("lobby revoke: list events for guild %s: %v", fresh.GuildID, err)
+		return
+	}
+	for _, o := range siblings {
+		if o.ID == fresh.ID || o.HostDiscordID != fresh.HostDiscordID || o.Status != repositories.EventStatusActive {
+			continue
+		}
+		if o.LobbyMoveChannelID != "" && o.LobbyMoveChannelID != lobbyID {
+			continue
+		}
+		if o.LobbyMoveChannelID == "" {
+			if err := s.eventRepo.SetLobbyMoveChannel(ctx, o.ID, lobbyID); err != nil {
+				logger.Errorf("lobby revoke: hand grant to event %s: %v", o.ID, err)
+				return
+			}
+		}
+		if err := s.eventRepo.SetLobbyMoveChannel(ctx, fresh.ID, ""); err != nil {
+			logger.Errorf("lobby revoke: clear ledger for event %s: %v", fresh.ID, err)
+		}
+		return
+	}
+
+	if err := s.removeLobbyMoveBit(ctx, lobbyID, fresh.HostDiscordID); err != nil {
+		logger.Errorf("lobby revoke: remove Move Members for %s on channel %s manually if this persists: %v", fresh.HostDiscordID, lobbyID, err)
+		return
+	}
+	if err := s.eventRepo.SetLobbyMoveChannel(ctx, fresh.ID, ""); err != nil {
+		logger.Errorf("lobby revoke: clear ledger for event %s: %v", fresh.ID, err)
+	}
+}
+
+// removeLobbyMoveBit strips only the Move Members bit, deleting the overwrite when nothing
+// else remains, so any other overwrite the owner configured for the member survives.
+func (s *EventService) removeLobbyMoveBit(ctx context.Context, lobbyID, hostID string) error {
+	current, err := s.bot.GetMemberOverwrite(ctx, lobbyID, hostID)
+	if err != nil {
+		return err
+	}
+	if current == nil || current.Allow&lobbyMoveBit == 0 {
+		return nil
+	}
+	current.Allow &^= lobbyMoveBit
+	if current.Allow == 0 && current.Deny == 0 {
+		return s.bot.DeleteOverwrite(ctx, lobbyID, hostID)
+	}
+	return s.bot.SetMemberOverwrite(ctx, lobbyID, hostID, *current)
 }
 
 // CollectVoiceChannelMembers returns the user IDs currently in channelID. It first tries

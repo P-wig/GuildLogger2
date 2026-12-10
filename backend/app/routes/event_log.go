@@ -6,12 +6,89 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/P-wig/GuildLogger2/backend/app/discord"
 	"github.com/P-wig/GuildLogger2/backend/app/repositories"
 	"github.com/P-wig/GuildLogger2/backend/app/session"
 	"github.com/labstack/echo/v4"
 )
+
+const (
+	maxLogParticipants = 500
+	// Event summaries are mirrored into a Discord embed field, which caps out near 4096.
+	maxLogSummaryRunes = 4000
+)
+
+// guildMemberIDs returns the Discord IDs of every synced member of the guild.
+func guildMemberIDs(ctx context.Context, memberRepo repositories.MemberRepository, guildID string) (map[string]struct{}, error) {
+	members, err := memberRepo.FindByGuildID(ctx, guildID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		ids[m.DiscordID] = struct{}{}
+	}
+	return ids, nil
+}
+
+// sanitizeParticipants trims and de-duplicates ids, keeping only those in allowed. It also
+// reports how many distinct ids were rejected. The result is never nil.
+func sanitizeParticipants(ids []string, allowed map[string]struct{}) (kept []string, rejected int) {
+	kept = make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if _, ok := allowed[id]; !ok {
+			rejected++
+			continue
+		}
+		kept = append(kept, id)
+	}
+	return kept, rejected
+}
+
+// validateManualLogInput checks a moderator-submitted log against the guild roster, so a log
+// cannot credit hosting or attendance to people who are not in the guild or flood a report.
+// carriedOver lists IDs already on the log being edited: they stay valid even if the person
+// has since left the guild, otherwise historical logs could not be corrected.
+// It returns the cleaned participants, or a user-facing problem description.
+func validateManualLogInput(
+	ctx context.Context,
+	memberRepo repositories.MemberRepository,
+	guildID, callerID, hostID, summary string,
+	participantIDs, carriedOver []string,
+) (participants []string, problem string, err error) {
+	if utf8.RuneCountInString(summary) > maxLogSummaryRunes {
+		return nil, fmt.Sprintf("summary must be at most %d characters", maxLogSummaryRunes), nil
+	}
+	if len(participantIDs) > maxLogParticipants {
+		return nil, fmt.Sprintf("at most %d participants are allowed", maxLogParticipants), nil
+	}
+	allowed, err := guildMemberIDs(ctx, memberRepo, guildID)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, id := range carriedOver {
+		allowed[id] = struct{}{}
+	}
+	participants, rejected := sanitizeParticipants(participantIDs, allowed)
+	if rejected > 0 {
+		return nil, "participantIds must all be synced members of this guild", nil
+	}
+	if _, ok := allowed[hostID]; !ok && hostID != callerID {
+		return nil, "hostDiscordId must be a synced member of this guild", nil
+	}
+	return participants, "", nil
+}
 
 // RegisterEventLogRoutes mounts the public event-log token endpoints.
 // These routes do NOT require a JWT session — they are protected by the
@@ -26,7 +103,7 @@ func RegisterEventLogRoutes(
 	secretKey string,
 ) {
 	e.GET("/api/event-log/validate", validateEventLogHandler(eventRepo, eventReportRepo, memberRepo, secretKey))
-	e.POST("/api/event-log/submit", submitEventLogHandler(eventRepo, eventReportRepo, guildRepo, botClient, secretKey))
+	e.POST("/api/event-log/submit", submitEventLogHandler(eventRepo, eventReportRepo, memberRepo, guildRepo, botClient, secretKey))
 }
 
 // eventLogMemberRow is the minimal member data returned to the log-event form.
@@ -113,6 +190,7 @@ func validateEventLogHandler(
 func submitEventLogHandler(
 	eventRepo repositories.EventRepository,
 	eventReportRepo repositories.EventReportRepository,
+	memberRepo repositories.MemberRepository,
 	guildRepo repositories.GuildRepository,
 	botClient *discord.BotClient,
 	secretKey string,
@@ -161,9 +239,21 @@ func submitEventLogHandler(
 			})
 		}
 
-		if in.ParticipantIDs == nil {
-			in.ParticipantIDs = []string{}
+		if utf8.RuneCountInString(summary) > maxLogSummaryRunes || len(in.ParticipantIDs) > maxLogParticipants {
+			return c.JSON(http.StatusBadRequest, map[string]interface{}{
+				"ok": false, "error": "summary or participant list is too large",
+			})
 		}
+
+		// Voice-roster guests who are not synced members have no profile to credit, so they are
+		// dropped rather than polluting the leaderboard with unknown IDs.
+		allowed, err := guildMemberIDs(ctx, memberRepo, claims.GuildID)
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, map[string]interface{}{
+				"ok": false, "error": "database error",
+			})
+		}
+		participants, _ := sanitizeParticipants(in.ParticipantIDs, allowed)
 
 		report := &repositories.EventReport{
 			EventID:              claims.EventID,
@@ -171,7 +261,7 @@ func submitEventLogHandler(
 			HostDiscordID:        claims.HostDiscordID,
 			EventType:            event.EventType,
 			EventDate:            event.ScheduledAt,
-			ParticipantIDs:       in.ParticipantIDs,
+			ParticipantIDs:       participants,
 			Summary:              summary,
 			SubmittedAt:          time.Now().UTC(),
 			SubmittedByDiscordID: claims.HostDiscordID,

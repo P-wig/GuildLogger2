@@ -46,7 +46,6 @@ export type DiscordGuild = {
 
 export type ConnectGuildRequest = {
   guildId: string;
-  name: string;
 };
 
 export type GuildDashboardLeaderboardEntry = {

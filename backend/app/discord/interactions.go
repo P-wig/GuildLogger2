@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/P-wig/GuildLogger2/backend/app/repositories"
 )
@@ -163,9 +164,13 @@ type interactionResponse struct {
 	Data interface{} `json:"data,omitempty"`
 }
 
+// maxSignatureSkew bounds how old (or far in the future) a signed interaction may be, so a
+// captured request cannot be replayed later.
+const maxSignatureSkew = 5 * time.Minute
+
 // VerifyRequest validates the Ed25519 signature Discord attaches to every interaction webhook.
 // publicKeyHex is the hex-encoded application public key from the Discord developer portal.
-// Returns a non-nil error when the signature is absent or invalid.
+// Returns a non-nil error when the signature is absent, invalid, or stale.
 func VerifyRequest(r *http.Request, body []byte, publicKeyHex string) error {
 	sig := r.Header.Get("X-Signature-Ed25519")
 	ts := r.Header.Get("X-Signature-Timestamp")
@@ -177,11 +182,18 @@ func VerifyRequest(r *http.Request, body []byte, publicKeyHex string) error {
 		return errors.New("invalid signature encoding")
 	}
 	pubBytes, err := hex.DecodeString(publicKeyHex)
-	if err != nil {
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 		return errors.New("invalid public key encoding")
 	}
 	if !ed25519.Verify(ed25519.PublicKey(pubBytes), append([]byte(ts), body...), sigBytes) {
 		return errors.New("invalid request signature")
+	}
+	signedAt, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return errors.New("invalid signature timestamp")
+	}
+	if skew := time.Since(time.Unix(signedAt, 0)); skew > maxSignatureSkew || skew < -maxSignatureSkew {
+		return errors.New("stale signature timestamp")
 	}
 	return nil
 }

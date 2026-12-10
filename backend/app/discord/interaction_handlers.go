@@ -26,7 +26,8 @@ type InteractionHandler struct {
 	botClient       *BotClient
 	events          *EventService
 	stats           *StatsService
-	publicKey       string // hex-encoded Ed25519 public key; empty = skip verification (dev)
+	notifications   *NotificationService
+	publicKey       string // hex-encoded Ed25519 public key; empty rejects every interaction
 	secretKey       string // JWT signing key used to generate event-log tokens
 	appURL          string // frontend base URL, e.g. "https://app.example.com"
 }
@@ -40,6 +41,7 @@ func NewInteractionHandler(
 	botClient *BotClient,
 	events *EventService,
 	statsService *StatsService,
+	notifications *NotificationService,
 	publicKey string,
 	secretKey string,
 	appURL string,
@@ -52,6 +54,7 @@ func NewInteractionHandler(
 		botClient:       botClient,
 		events:          events,
 		stats:           statsService,
+		notifications:   notifications,
 		publicKey:       publicKey,
 		secretKey:       secretKey,
 		appURL:          appURL,
@@ -65,12 +68,15 @@ func (h *InteractionHandler) Handle(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]interface{}{"error": "cannot read body"})
 	}
 
-	// Skip signature check when no public key is configured (local dev without bot token).
-	if h.publicKey != "" {
-		if err := VerifyRequest(c.Request(), body, h.publicKey); err != nil {
-			c.Logger().Warnf("interaction sig-verify failed: %v", err)
-			return c.JSON(http.StatusUnauthorized, map[string]interface{}{"error": "invalid signature"})
-		}
+	// Fail closed: without a public key every request is unverifiable, and an unsigned
+	// endpoint would let anyone impersonate any Discord user.
+	if h.publicKey == "" {
+		c.Logger().Errorf("interaction rejected: DISCORD_PUBLIC_KEY is not configured")
+		return c.JSON(http.StatusUnauthorized, map[string]interface{}{"error": "interactions are not configured"})
+	}
+	if err := VerifyRequest(c.Request(), body, h.publicKey); err != nil {
+		c.Logger().Warnf("interaction sig-verify failed: %v", err)
+		return c.JSON(http.StatusUnauthorized, map[string]interface{}{"error": "invalid signature"})
 	}
 
 	var i Interaction
@@ -417,37 +423,24 @@ func (h *InteractionHandler) handleAnniversary(c echo.Context, i *Interaction) e
 		return c.JSON(http.StatusOK, ephemeralMsg("⚠️ Could not find guild configuration."))
 	}
 
-	cfg := guild.NotificationConfig.MilestoneNotifications
-	if !cfg.Enabled {
+	result, err := h.notifications.RunAnniversaries(ctx, guild)
+	switch {
+	case errors.Is(err, ErrMilestonesDisabled):
 		return c.JSON(http.StatusOK, ephemeralMsg("⚠️ Anniversary notifications are not enabled for this guild."))
-	}
-	if cfg.NotificationChannelID == "" {
+	case errors.Is(err, ErrNoNotificationChannel):
 		return c.JSON(http.StatusOK, ephemeralMsg("⚠️ No notification channel configured for this guild."))
-	}
-	if len(cfg.AnniversaryYears) == 0 {
+	case errors.Is(err, ErrNoAnniversaryYears):
 		return c.JSON(http.StatusOK, ephemeralMsg("No anniversary years configured for this guild."))
+	case errors.Is(err, ErrAnniversaryAlreadyRan):
+		return c.JSON(http.StatusOK, ephemeralMsg("Anniversary messages were already sent today."))
+	case err != nil:
+		return c.JSON(http.StatusOK, ephemeralMsg("⚠️ Failed to send anniversary messages."))
 	}
 
-	members, err := h.memberRepo.FindAnniversaryMembers(ctx, i.GuildID, cfg.AnniversaryYears)
-	if err != nil {
-		return c.JSON(http.StatusOK, ephemeralMsg("⚠️ Failed to query anniversary members."))
-	}
-
-	if len(members) == 0 {
+	if len(result.Notified) == 0 && len(result.Failed) == 0 {
 		return c.JSON(http.StatusOK, ephemeralMsg("No anniversary milestones today."))
 	}
-
-	now := time.Now().UTC()
-	notified := 0
-	for _, m := range members {
-		years := now.Year() - m.DiscordJoinedAt.UTC().Year()
-		msg := fmt.Sprintf("Happy %d-year anniversary <@%s>! Thank you for being a member of the server.", years, m.DiscordID)
-		if err := h.botClient.SendChannelMessage(ctx, cfg.NotificationChannelID, msg); err == nil {
-			notified++
-		}
-	}
-
-	return c.JSON(http.StatusOK, ephemeralMsg(fmt.Sprintf("✅ Sent anniversary messages to %d member(s).", notified)))
+	return c.JSON(http.StatusOK, ephemeralMsg(fmt.Sprintf("✅ Sent anniversary messages to %d member(s).", len(result.Notified))))
 }
 
 // --- APPLICATION_COMMAND: /help ---

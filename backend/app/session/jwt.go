@@ -9,6 +9,11 @@ import (
 
 const sessionTTL = 24 * time.Hour
 
+// eventLogSubject marks event-log tokens so they can never be mistaken for session tokens.
+const eventLogSubject = "event_log"
+
+var signingMethods = jwt.WithValidMethods([]string{"HS256"})
+
 type Claims struct {
 	DiscordID string `json:"discordId"`
 	jwt.RegisteredClaims
@@ -27,19 +32,18 @@ func Sign(discordID, secretKey string) (string, error) {
 	return token.SignedString([]byte(secretKey))
 }
 
-// Verify parses and validates a JWT, returning the claims if valid.
+// Verify parses and validates a session JWT, returning the claims if valid.
+// Tokens without a discordId, and event-log tokens, are rejected: both would otherwise
+// parse as a session with an empty identity.
 func Verify(tokenStr, secretKey string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, errors.New("unexpected signing method")
-		}
 		return []byte(secretKey), nil
-	})
+	}, signingMethods)
 	if err != nil {
 		return nil, err
 	}
 	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
+	if !ok || !token.Valid || claims.DiscordID == "" || claims.Subject == eventLogSubject {
 		return nil, errors.New("invalid token")
 	}
 	return claims, nil
@@ -66,7 +70,7 @@ func SignEventLog(eventID, guildID, hostDiscordID, secretKey string) (string, er
 		GuildID:       guildID,
 		HostDiscordID: hostDiscordID,
 		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   "event_log",
+			Subject:   eventLogSubject,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(eventLogTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
@@ -79,16 +83,13 @@ func SignEventLog(eventID, guildID, hostDiscordID, secretKey string) (string, er
 // Returns an error if the token is expired, tampered with, or is not an event_log subject.
 func VerifyEventLog(tokenStr, secretKey string) (*EventLogClaims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &EventLogClaims{}, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, errors.New("unexpected signing method")
-		}
 		return []byte(secretKey), nil
-	})
+	}, signingMethods)
 	if err != nil {
 		return nil, err
 	}
 	claims, ok := token.Claims.(*EventLogClaims)
-	if !ok || !token.Valid || claims.Subject != "event_log" {
+	if !ok || !token.Valid || claims.Subject != eventLogSubject {
 		return nil, errors.New("invalid event log token")
 	}
 	return claims, nil
