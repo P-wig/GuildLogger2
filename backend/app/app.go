@@ -74,6 +74,12 @@ func CreateApp() (*echo.Echo, func() error, error) {
 		e.Logger.Warnf("DISCORD_PUBLIC_KEY is not set: every Discord interaction (slash commands and buttons) will be rejected")
 	}
 
+	if cfg.OpsToken == "" {
+		e.Logger.Infof("OPS_TOKEN is not set: GET /api/internal/jobs is disabled")
+	} else if len(cfg.OpsToken) < minSecretKeyLength {
+		e.Logger.Warnf("OPS_TOKEN is shorter than %d characters; use a long random value", minSecretKeyLength)
+	}
+
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
 		LogURI:      true,
@@ -183,6 +189,9 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	// memberSyncService mirrors Discord members and roles; access tiers are derived from them.
 	memberSyncService := discord.NewMemberSyncService(guildRepo, memberRepo, botClient)
 
+	// jobs is created before the routes so the health views can read its status.
+	jobs := scheduler.New(e.Logger)
+
 	// Register Discord interaction webhook.
 	// POST /api/interactions handles slash command responses, modal submits, and button clicks.
 	// Authenticated via Ed25519 signature (not JWT) — must be registered before the JWT group.
@@ -196,7 +205,8 @@ func CreateApp() (*echo.Echo, func() error, error) {
 
 	// Non-protected routes: no JWT required, accessible to anyone.
 	routes.RegisterRoot(e)
-	routes.RegisterHealth(e)
+	routes.RegisterHealth(e, jobs)
+	routes.RegisterOps(e, jobs, cfg.OpsToken)
 	routes.RegisterAuth(e, userRepo, oauthClient, cfg.SecretKey)
 	routes.RegisterEventLogRoutes(e, eventsRepo, eventReportRepo, memberRepo, guildRepo, botClient, cfg.SecretKey)
 
@@ -211,7 +221,6 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	// Background jobs run on one scheduler so they share panic isolation and one shutdown.
 	// Every job runs at startup too, which resumes whatever a previous process left half-done.
 	schedulerCtx, schedulerCancel := context.WithCancel(context.Background())
-	jobs := scheduler.New(e.Logger)
 	for _, job := range []scheduler.Job{
 		reminderService.Job(e.Logger),
 		memberSyncService.Job(),

@@ -30,6 +30,15 @@ type JobStatus struct {
 	LastError string
 }
 
+// staleAfterIntervals is how many missed intervals mean a job has stopped running.
+const staleAfterIntervals = 3
+
+// Stale reports whether the job has not finished a run recently enough. It is a liveness check:
+// a job that keeps failing is still running, so it is not stale.
+func (s JobStatus) Stale(now time.Time) bool {
+	return s.LastRunAt.IsZero() || now.Sub(s.LastRunAt) > staleAfterIntervals*s.Interval
+}
+
 type entry struct {
 	job Job
 	mu  sync.Mutex

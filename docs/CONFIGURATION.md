@@ -19,6 +19,7 @@ Configuration reference for GuildLogger2 (Go backend, React frontend, MongoDB, D
 | DISCORD_AUTH_BASE_URL | https://discord.com/api/oauth2 | No | Discord OAuth2 base URL |
 | DISCORD_API_BASE_URL | https://discord.com/api/v10 | No | Discord REST API base URL |
 | DISCORD_OAUTH_SCOPES | identify guilds | No | Space-separated OAuth2 scopes |
+| OPS_TOKEN | — | No | Shared secret for `GET /api/internal/jobs` (sent as the `X-Ops-Token` header). Empty disables that endpoint. Use a long random value; under 32 characters logs a startup warning. |
 
 The backend will refuse to start if `SECRET_KEY`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, or `DISCORD_REDIRECT_URI` are missing.
 

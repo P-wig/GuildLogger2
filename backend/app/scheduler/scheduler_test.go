@@ -85,6 +85,24 @@ func TestStatusClearsErrorAfterRecovery(t *testing.T) {
 	waitFor(t, func() bool { return calls.Load() >= 3 && s.Status()[0].LastError == "" })
 }
 
+func TestStaleMeansNoRecentFinishedRun(t *testing.T) {
+	now := time.Now()
+	cases := map[string]struct {
+		st    JobStatus
+		stale bool
+	}{
+		"never ran":           {JobStatus{Interval: time.Minute}, true},
+		"within three ticks":  {JobStatus{Interval: time.Minute, LastRunAt: now.Add(-2 * time.Minute)}, false},
+		"missed three ticks":  {JobStatus{Interval: time.Minute, LastRunAt: now.Add(-4 * time.Minute)}, true},
+		"failing but running": {JobStatus{Interval: time.Minute, LastRunAt: now, LastError: "x"}, false},
+	}
+	for name, tc := range cases {
+		if got := tc.st.Stale(now); got != tc.stale {
+			t.Errorf("%s: Stale = %v, want %v", name, got, tc.stale)
+		}
+	}
+}
+
 func TestRegisterValidation(t *testing.T) {
 	s := New(&testLogger{})
 	run := func(context.Context) error { return nil }

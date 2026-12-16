@@ -36,15 +36,47 @@ Response (200):
 
 ### GET /api/health
 
-Health endpoint for local/dev orchestration checks.
+Public liveness check for orchestration and uptime monitors. It always returns 200; a job that
+has not finished a run within 3 of its intervals makes `status` `"degraded"` and its `ok`
+`false`. No error text is exposed here.
 
 Response (200):
 
 ```json
 {
-  "ok": true
+  "status": "healthy",
+  "jobs": [
+    { "name": "event-reminders", "lastRunAt": "2026-12-16T09:00:01Z", "ok": true }
+  ]
 }
 ```
+
+`lastRunAt` is `null` until a job's first run finishes.
+
+### GET /api/internal/jobs
+
+Full scheduler detail for operators. Authenticated by the `X-Ops-Token` header matching the
+`OPS_TOKEN` environment variable, not by a session JWT. When `OPS_TOKEN` is unset every request
+is rejected.
+
+Response (200):
+
+```json
+{
+  "ok": true,
+  "jobs": [
+    {
+      "name": "member-sync",
+      "intervalSeconds": 900,
+      "lastRunAt": "2026-12-16T09:00:03Z",
+      "lastError": "guild 123: member role not configured",
+      "stale": false
+    }
+  ]
+}
+```
+
+Response (401): missing or wrong token, or `OPS_TOKEN` not configured.
 
 ### Auth and Identity
 
