@@ -67,7 +67,7 @@ The system supports Discord-authenticated users, guild onboarding, member sync, 
 
 - Fully implemented: Go backend with all core domains — auth, guild management, member sync,
   the full event lifecycle, event logs, analytics, anniversary notifications, and event
-  reminder notifications (hourly scheduler plus on-demand endpoint).
+  reminder notifications (restart-safe one-minute poller plus on-demand endpoint).
 - Flask-to-Go migration complete.
 - The event lifecycle is exposed through two transports (Discord bot and REST API) backed by
   a single shared service, so both interfaces stay behaviourally identical.

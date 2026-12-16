@@ -851,7 +851,7 @@ Field notes:
 - `notAttendingIds`: Discord IDs of members who explicitly declined.
 - `announcementMessageId`: Discord message ID of the RSVP embed; used to re-render it in place.
 - `voiceChannelId` / `voiceMemberIds`: set when the event is started and snapshotted when it ends.
-- `reminderSentAt`: set when 1-hour reminder DMs have been dispatched to `maybeIds`.
+- `reminderSentAt`: set when the 1-hour reminder work for `maybeIds` is finished (all delivered, or retries exhausted).
 
 Response (401): missing, invalid, or expired token.
 Response (403): caller is not a member of the event's guild.
@@ -1022,16 +1022,20 @@ Response (502): one or more Discord channel messages failed to send (partial suc
 
 #### POST /api/notifications/events/reminders/run
 
-Scans the given guild's open/active events whose `scheduledAt` falls within the next hour and that have at
-least one "Maybe" RSVP, then sends a Discord DM reminder to every member in the event's
-`maybeIds` list who has not already received one (`reminderSentAt` is null). Sets
-`reminderSentAt` on each event after dispatching. Requires the moderator tier or higher, and
-only touches events belonging to `guildId`.
+Runs a reminder pass for the given guild now. An event is due once it starts within the next
+hour (`scheduledAt` <= now + 1h), is not closed, has at least one "Maybe" RSVP and has not been
+marked sent. Each due event is leased atomically, then every `maybeIds` member who has not
+already been DM'd (`remindedIds`) is sent a Discord DM. Requires the moderator tier or higher,
+and only touches events belonging to `guildId`.
 
 Because only non-quick event types expose a Maybe button, quick events are never eligible.
 There is no event-type name filter.
 
-This also runs automatically on an hourly scheduler, which covers every guild; the endpoint triggers a pass for one guild on demand.
+The same pass runs automatically every minute for every guild and once at startup, so a
+reminder lands within about a minute of T-1h and an interrupted run resumes after a restart.
+The lease means this endpoint and the poller (or a second instance) never send the same DM
+twice. A failed DM is retried on later passes, up to 3 attempts per event, then given up on.
+Events already leased by another run are skipped, so `processed` can be 0.
 
 Request body:
 ```json
