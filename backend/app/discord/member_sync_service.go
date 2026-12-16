@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/P-wig/GuildLogger2/backend/app/repositories"
+	"github.com/P-wig/GuildLogger2/backend/app/scheduler"
 )
 
 var (
@@ -19,6 +20,9 @@ var (
 // memberSyncTimeout bounds one guild's sync in the background loop so a slow guild cannot
 // stall every guild queued behind it.
 const memberSyncTimeout = time.Minute
+
+// memberSyncInterval bounds how long a role change in Discord can go unnoticed here.
+const memberSyncInterval = 15 * time.Minute
 
 // MemberSyncService mirrors a guild's Discord members into GuildLogger. Access tiers are
 // derived from these mirrored roles, so how stale they are is how long a demoted moderator
@@ -140,35 +144,18 @@ func (s *MemberSyncService) SyncGuild(ctx context.Context, guild *repositories.G
 	return synced, nil
 }
 
-// Start re-syncs every bot-installed guild on a fixed interval until ctx is cancelled.
-func (s *MemberSyncService) Start(ctx context.Context, interval time.Duration, logger Logger) {
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				s.syncAll(ctx, logger)
-			}
-		}
-	}()
+// Job re-syncs every bot-installed guild. Per-guild failures are joined into the returned error
+// so one bad guild neither hides nor blocks the rest.
+func (s *MemberSyncService) Job() scheduler.Job {
+	return scheduler.Job{Name: "member-sync", Interval: memberSyncInterval, Run: s.syncAll}
 }
 
-func (s *MemberSyncService) syncAll(ctx context.Context, logger Logger) {
-	// A panic here would take down the whole process, unlike one inside a request handler.
-	defer func() {
-		if r := recover(); r != nil {
-			logger.Errorf("member sync: recovered from panic: %v", r)
-		}
-	}()
-
+func (s *MemberSyncService) syncAll(ctx context.Context) error {
 	guilds, err := s.guildRepo.FindBotInstalled(ctx)
 	if err != nil {
-		logger.Errorf("member sync: list guilds: %v", err)
-		return
+		return fmt.Errorf("list guilds: %w", err)
 	}
+	var errs []error
 	for i := range guilds {
 		g := &guilds[i]
 		if g.NotificationConfig.StatusRoles.ActiveRoleID == "" {
@@ -178,7 +165,8 @@ func (s *MemberSyncService) syncAll(ctx context.Context, logger Logger) {
 		_, err := s.SyncGuild(gctx, g)
 		cancel()
 		if err != nil {
-			logger.Errorf("member sync: guild %s: %v", g.GuildID, err)
+			errs = append(errs, fmt.Errorf("guild %s: %w", g.GuildID, err))
 		}
 	}
+	return errors.Join(errs...)
 }

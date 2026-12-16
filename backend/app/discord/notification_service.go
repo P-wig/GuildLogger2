@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/P-wig/GuildLogger2/backend/app/repositories"
+	"github.com/P-wig/GuildLogger2/backend/app/scheduler"
 )
 
 // Preconditions RunAnniversaries reports instead of sending. Each transport maps them to
@@ -87,4 +88,48 @@ func (s *NotificationService) RunAnniversaries(ctx context.Context, guild *repos
 		release()
 	}
 	return result, nil
+}
+
+const (
+	// Hourly rather than daily: the once-per-UTC-day claim makes extra passes free, and a run
+	// that delivered nothing releases its claim, so the next pass retries it.
+	anniversaryInterval = time.Hour
+	anniversaryTimeout  = time.Minute
+)
+
+// AnniversaryJob runs RunAnniversaries for every bot-installed guild.
+func (s *NotificationService) AnniversaryJob(logger Logger) scheduler.Job {
+	return scheduler.Job{
+		Name:     "anniversaries",
+		Interval: anniversaryInterval,
+		Run:      func(ctx context.Context) error { return s.runAnniversariesAll(ctx, logger) },
+	}
+}
+
+func (s *NotificationService) runAnniversariesAll(ctx context.Context, logger Logger) error {
+	guilds, err := s.guildRepo.FindBotInstalled(ctx)
+	if err != nil {
+		return fmt.Errorf("list guilds: %w", err)
+	}
+	var errs []error
+	for i := range guilds {
+		g := &guilds[i]
+		gctx, cancel := context.WithTimeout(ctx, anniversaryTimeout)
+		result, err := s.RunAnniversaries(gctx, g)
+		cancel()
+		switch {
+		case err == nil:
+			if len(result.Notified) > 0 || len(result.Failed) > 0 {
+				logger.Infof("anniversaries: guild %s notified %d, failed %d", g.GuildID, len(result.Notified), len(result.Failed))
+			}
+		case errors.Is(err, ErrMilestonesDisabled),
+			errors.Is(err, ErrNoNotificationChannel),
+			errors.Is(err, ErrNoAnniversaryYears),
+			errors.Is(err, ErrAnniversaryAlreadyRan):
+			// Nothing to do for this guild; not a failure.
+		default:
+			errs = append(errs, fmt.Errorf("guild %s: %w", g.GuildID, err))
+		}
+	}
+	return errors.Join(errs...)
 }

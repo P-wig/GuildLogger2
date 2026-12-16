@@ -186,17 +186,26 @@ minutes are refused so a captured request cannot be replayed.
 
 **Manual notifications.** `discord.NotificationService` sends guild-wide announcements for
 both transports. Anniversary runs are claimed once per guild per UTC day before anything is
-sent, so neither the REST endpoint nor `/anniversary` can be used to repeat them. The REST
-triggers require the `moderator` tier and the reminders trigger is scoped to the caller's
-guild; the background poller is the only thing that spans guilds.
+sent, so neither the REST endpoint, `/anniversary` nor the scheduled job can repeat them. The
+REST triggers require the `moderator` tier and the reminders trigger is scoped to the caller's
+guild; the scheduled jobs are the only thing that spans guilds.
+
+**Background jobs.** `scheduler.Scheduler` runs named jobs (`name`, `interval`, `run(ctx)`),
+each on its own goroutine. Every job runs once at startup and then on its interval, a panic is
+recovered and recorded as that job's error without touching the others, and `Status()` returns
+`lastRunAt` / `lastError` per job. Services own their job definition: `event-reminders`
+(every minute), `member-sync` (every 15 minutes) and `anniversaries` (hourly, across every
+bot-installed guild; the once-per-day claim means only the first pass of a UTC day posts, and
+a pass that delivers nothing releases its claim so the next hour retries). Jobs hold no
+in-memory state, so they stay correct across restarts and across instances.
 
 **Event reminders.** `discord.ReminderService` DMs "Maybe" attendees at T-1h. Time-driven work
-keeps no state in memory: a poller (every minute, plus once at startup) asks Mongo for events
+keeps no state in memory: the `event-reminders` job asks Mongo for events
 starting within the hour and atomically leases one (`reminderLeaseUntil`, `reminderAttempts`).
 Each DM is recorded in `remindedIds`, and `reminderSentAt` is set once everyone is delivered or
 3 attempts are used. A crash or restart therefore resumes without re-DMing anyone, and the REST
 trigger and multiple instances share the same lease. This assumes an always-on process: a host
-that sleeps cannot run the poller, so on such a host an external cron would have to call
+that sleeps cannot run the scheduler, so on such a host an external cron would have to call
 `RunDue`.
 
 ### Event Voice Permissions
