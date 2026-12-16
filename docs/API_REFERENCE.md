@@ -987,8 +987,8 @@ All notification endpoints require `Authorization: Bearer <token>`.
 
 Posts a congratulatory message to the guild's configured notification channel for each member whose Discord join date anniversary matches a configured milestone year. Respects each member's `notificationsOptOut` preference. Requires the moderator tier or higher.
 
-Each guild runs at most once per UTC day, whether triggered here, by `/anniversary`, or by a
-future scheduler: the day is claimed atomically before anything is sent. A run that delivers
+Each guild runs at most once per UTC day, whether triggered here, by `/anniversary`, or by the
+hourly scheduled job: the day is claimed atomically before anything is sent. A run that delivers
 nothing releases its claim so it can be retried.
 
 Request body:
@@ -1033,7 +1033,7 @@ There is no event-type name filter.
 
 The same pass runs automatically every minute for every guild and once at startup, so a
 reminder lands within about a minute of T-1h and an interrupted run resumes after a restart.
-The lease means this endpoint and the poller (or a second instance) never send the same DM
+The lease means this endpoint and the scheduled job (or a second instance) never send the same DM
 twice. A failed DM is retried on later passes, up to 3 attempts per event, then given up on.
 Events already leased by another run are skipped, so `processed` can be 0.
 

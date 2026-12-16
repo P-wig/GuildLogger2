@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/P-wig/GuildLogger2/backend/app/repositories"
+	"github.com/P-wig/GuildLogger2/backend/app/scheduler"
 )
 
 const (
@@ -98,35 +99,18 @@ func (s *ReminderService) deliver(ctx context.Context, event *repositories.Event
 	return nil
 }
 
-// Start runs RunDue immediately, so a restart catches up, and then on every interval until ctx ends.
-func (s *ReminderService) Start(ctx context.Context, interval time.Duration, logger Logger) {
-	go func() {
-		s.runLogged(ctx, logger)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				s.runLogged(ctx, logger)
+// Job is the scheduled form of RunDue across every guild. It runs at startup too, so a restart
+// resumes whatever the previous process left half-done.
+func (s *ReminderService) Job(logger Logger) scheduler.Job {
+	return scheduler.Job{
+		Name:     "event-reminders",
+		Interval: ReminderPollInterval,
+		Run: func(ctx context.Context) error {
+			res, err := s.RunDue(ctx, "")
+			if res.Events > 0 {
+				logger.Infof("reminders: processed %d event(s), sent %d DM(s), %d failed", res.Events, res.Reminded, len(res.Failed))
 			}
-		}
-	}()
-}
-
-func (s *ReminderService) runLogged(ctx context.Context, logger Logger) {
-	// A panic here would take down the whole process, unlike one inside a request handler.
-	defer func() {
-		if r := recover(); r != nil {
-			logger.Errorf("reminders: recovered from panic: %v", r)
-		}
-	}()
-	res, err := s.RunDue(ctx, "")
-	if err != nil && ctx.Err() == nil {
-		logger.Errorf("reminders: %v", err)
-	}
-	if res.Events > 0 {
-		logger.Infof("reminders: processed %d event(s), sent %d DM(s), %d failed", res.Events, res.Reminded, len(res.Failed))
+			return err
+		},
 	}
 }

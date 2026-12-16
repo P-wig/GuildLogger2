@@ -16,12 +16,11 @@ import (
 	appmiddleware "github.com/P-wig/GuildLogger2/backend/app/middleware"
 	"github.com/P-wig/GuildLogger2/backend/app/repositories"
 	"github.com/P-wig/GuildLogger2/backend/app/routes"
+	"github.com/P-wig/GuildLogger2/backend/app/scheduler"
 )
 
 const (
 	minSecretKeyLength = 32
-	// memberSyncInterval bounds how long a role change in Discord can go unnoticed here.
-	memberSyncInterval = 15 * time.Minute
 )
 
 // CreateApp builds and configures the Echo web server instance for the backend.
@@ -209,17 +208,25 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	routes.RegisterMembersProtected(protected, guildRepo, memberRepo, statsService)
 	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, notificationService, reminderService)
 
-	// Background jobs share one cancel so shutdown stops them together.
+	// Background jobs run on one scheduler so they share panic isolation and one shutdown.
+	// Every job runs at startup too, which resumes whatever a previous process left half-done.
 	schedulerCtx, schedulerCancel := context.WithCancel(context.Background())
-	// Polling keeps reminders within a minute of T-1h and, because all progress is in Mongo,
-	// the first pass after a restart resumes whatever was interrupted.
-	reminderService.Start(schedulerCtx, discord.ReminderPollInterval, e.Logger)
-	// Re-sync member roles periodically so a role removed in Discord cannot keep granting
-	// access here until an owner remembers to press Sync.
-	memberSyncService.Start(schedulerCtx, memberSyncInterval, e.Logger)
+	jobs := scheduler.New(e.Logger)
+	for _, job := range []scheduler.Job{
+		reminderService.Job(e.Logger),
+		memberSyncService.Job(),
+		notificationService.AnniversaryJob(e.Logger),
+	} {
+		if err := jobs.Register(job); err != nil {
+			schedulerCancel()
+			return nil, nil, err
+		}
+	}
+	jobs.Start(schedulerCtx)
 
 	cleanup := func() error {
 		schedulerCancel()
+		jobs.Wait()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return db.CloseMongo(ctx, mongoClient)
