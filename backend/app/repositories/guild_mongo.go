@@ -278,3 +278,27 @@ func (r *MongoGuildRepository) UpdateEventConfig(ctx context.Context, guildID st
 	}
 	return nil
 }
+
+func (r *MongoGuildRepository) UpdateMilestoneSettings(ctx context.Context, guildID string, enabled bool, channelID string, years []int) error {
+	if years == nil {
+		years = []int{}
+	}
+	const base = "notificationConfig.milestoneNotifications."
+	result, err := db.GuildsCollection(r.database).UpdateOne(
+		ctx,
+		bson.M{"guildId": guildID},
+		bson.M{"$set": bson.M{
+			base + "enabled":               enabled,
+			base + "notificationChannelId": channelID,
+			base + "anniversaryYears":      years,
+			"updatedAt":                    time.Now(),
+		}},
+	)
+	if err != nil {
+		return err
+	}
+	if result.MatchedCount == 0 {
+		return ErrGuildNotFound
+	}
+	return nil
+}

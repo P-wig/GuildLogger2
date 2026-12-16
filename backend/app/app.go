@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -89,7 +90,7 @@ func CreateApp() (*echo.Echo, func() error, error) {
 		LogLatency:  true,
 		LogError:    true,
 		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
-			if v.Error == nil {
+			if v.Error == nil || errors.Is(v.Error, routes.ErrResponseWritten) {
 				c.Logger().Infof("method=%s uri=%s status=%d latency=%s ip=%s",
 					v.Method, v.URI, v.Status, v.Latency, v.RemoteIP)
 			} else {

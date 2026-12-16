@@ -2,7 +2,7 @@ import { createBrowserRouter } from "react-router";
 import { AuthRoute } from "./AuthRoute";
 import { ProtectedRoute } from "./ProtectedRoute";
 import { AppLayout } from "../layouts";
-import { Account, Auth, Home, Welcome, Guilds, GuildDashboard, GuildEvents, GuildActiveEvents, EventLogSubmit } from "../pages";
+import { Account, Auth, Home, Welcome, Guilds, GuildDashboard, GuildEvents, GuildActiveEvents, GuildNotifications, EventLogSubmit } from "../pages";
 
 export const router = createBrowserRouter([
   {
@@ -33,6 +33,7 @@ export const router = createBrowserRouter([
           { path: "guilds/:guildId", element: <GuildDashboard /> },
           { path: "guilds/:guildId/events", element: <GuildEvents /> },
           { path: "guilds/:guildId/active-events", element: <GuildActiveEvents /> },
+          { path: "guilds/:guildId/notifications", element: <GuildNotifications /> },
         ],
       },
     ],

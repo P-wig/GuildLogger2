@@ -7,4 +7,5 @@ export { Events } from "./Events";
 export { GuildDashboard } from "./GuildDashboard";
 export { GuildEvents } from "./GuildEvents";
 export { GuildActiveEvents } from "./GuildActiveEvents";
+export { GuildNotifications } from "./GuildNotifications";
 export { EventLogSubmit } from "./EventLogSubmit";

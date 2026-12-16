@@ -409,6 +409,36 @@ Response (401): missing, invalid, or expired token.
 Response (403): authenticated user does not own this guild.
 Response (404): guild not found.
 
+#### PUT /api/guilds/:guildId/config/notifications
+
+Sets the guild's anniversary announcement settings. **Owner only.** Only these three fields
+change; the rest of the notification config (including the once-per-day run marker) is kept.
+
+Request body:
+```json
+{
+  "enabled": true,
+  "notificationChannelId": "discord_text_channel_id",
+  "anniversaryYears": [1, 2, 5]
+}
+```
+
+- `notificationChannelId`: must be a Discord ID (17-20 digits) when set.
+- `anniversaryYears`: whole years between 1 and 50, at most 20. Duplicates are removed and the
+  list is stored sorted.
+- `enabled` requires both a channel and at least one year, because the scheduled job would
+  otherwise skip the guild silently.
+
+Response (200):
+```json
+{ "ok": true }
+```
+
+Response (400): invalid request body or settings (the `error` field says which).
+Response (401): missing, invalid, or expired token.
+Response (403): caller is not the guild owner.
+Response (404): guild not found.
+
 #### POST /api/guilds/:guildId/members/merge
 
 Transfers one member's event history onto another member's Discord account, for the case

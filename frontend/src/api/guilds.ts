@@ -25,6 +25,8 @@ export type LinkedGuild = {
     };
     milestoneNotifications: {
       enabled: boolean;
+      notificationChannelId: string;
+      anniversaryYears: number[];
     };
   };
   createdAt: string;
@@ -190,6 +192,18 @@ export const guildsApi = {
     api.put<{ ok: boolean }>(`/guilds/${guildId}/config/event`, config),
   deleteGuild: (guildId: string) =>
     api.delete<{ ok: boolean }>(`/guilds/${guildId}`),
+  updateNotificationConfig: (guildId: string, config: { enabled: boolean; notificationChannelId: string; anniversaryYears: number[] }) =>
+    api.put<{ ok: boolean }>(`/guilds/${guildId}/config/notifications`, config),
+  runAnniversaries: (guildId: string) =>
+    api.post<{ ok: boolean; notified: number; failed?: string[]; skipped?: string }>(
+      "/notifications/members/anniversaries/run",
+      { guildId }
+    ),
+  runReminders: (guildId: string) =>
+    api.post<{ ok: boolean; processed: number; reminded: number; failed: string[] }>(
+      "/notifications/events/reminders/run",
+      { guildId }
+    ),
   getEventLogs: (guildId: string) =>
     api.get<{ ok: boolean; logs: EventLog[] }>(`/guilds/${guildId}/event-logs`),
   createEventLog: (guildId: string, payload: { summary: string; eventDate: string; participantIds: string[]; hostDiscordId?: string; eventType?: string }) =>

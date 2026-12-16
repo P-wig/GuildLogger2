@@ -112,6 +112,9 @@ type GuildRepository interface {
 	UpdateConfigAndRoles(ctx context.Context, guildID string, cfg GuildStatusRoleConfig, roles []GuildRole) error
 	// UpdateEventConfig saves the guild's events channel ID and event type list.
 	UpdateEventConfig(ctx context.Context, guildID string, cfg GuildEventConfig) error
+	// UpdateMilestoneSettings sets only the owner-editable milestone fields, so lastRunDay and the
+	// other counters in the same config survive.
+	UpdateMilestoneSettings(ctx context.Context, guildID string, enabled bool, channelID string, years []int) error
 
 	// ClaimAnniversaryRun atomically records day as the guild's last anniversary run.
 	// Returns false when that day was already recorded.

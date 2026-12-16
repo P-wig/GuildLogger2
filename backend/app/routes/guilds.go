@@ -66,6 +66,7 @@ func RegisterGuildsProtected(
 	g.PUT("/guilds/:guildId/config/member-role", updateMemberRoleHandler(guildRepo))
 	g.PUT("/guilds/:guildId/config", updateGuildConfigHandler(guildRepo))
 	g.PUT("/guilds/:guildId/config/event", updateEventConfigHandler(guildRepo))
+	g.PUT("/guilds/:guildId/config/notifications", updateNotificationConfigHandler(guildRepo, memberRepo))
 	g.DELETE("/guilds/:guildId", deleteGuildHandler(guildRepo, memberRepo))
 	g.GET("/guilds/:guildId/event-logs", listGuildEventLogsHandler(guildRepo, memberRepo, eventReportRepo))
 	g.POST("/guilds/:guildId/event-logs", createGuildEventLogHandler(guildRepo, memberRepo, eventReportRepo, botClient))
@@ -124,21 +125,21 @@ func listGuildsHandler(guildRepo repositories.GuildRepository, memberRepo reposi
 }
 
 // discordAccessTokenFor resolves a refreshed-if-needed Discord access token for the caller.
-// When it returns a non-nil response the handler must return it unchanged: the 401 is what
-// tells the frontend to clear the session and send the user back through OAuth.
+// When it returns a non-nil error the response is already written and the handler must return
+// it unchanged: the 401 is what tells the frontend to clear the session and re-run OAuth.
 func discordAccessTokenFor(c echo.Context, tokenService *discord.TokenService, discordID string) (string, error) {
 	token, err := tokenService.ValidAccessToken(c.Request().Context(), discordID)
 	switch {
 	case err == nil:
 		return token, nil
 	case errors.Is(err, discord.ErrNoDiscordToken):
-		return "", c.JSON(http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "no Discord access token", "reauth": true})
+		return "", writeJSON(c, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "no Discord access token", "reauth": true})
 	case errors.Is(err, discord.ErrDiscordReauthRequired):
 		c.Logger().Infof("discord token refresh failed for %s: %v", discordID, err)
-		return "", c.JSON(http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "Discord authorization expired, please sign in again", "reauth": true})
+		return "", writeJSON(c, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "Discord authorization expired, please sign in again", "reauth": true})
 	default:
 		c.Logger().Errorf("discord token refresh error for %s: %v", discordID, err)
-		return "", c.JSON(http.StatusBadGateway, map[string]interface{}{"ok": false, "error": "failed to reach Discord"})
+		return "", writeError(c, http.StatusBadGateway, "failed to reach Discord")
 	}
 }
 

@@ -801,6 +801,15 @@ export const GuildDashboard = () => {
             <Button
               variant="outlined"
               size="small"
+              component={RouterLink}
+              to={`/app/guilds/${guildId}/notifications`}
+              sx={{ mr: 1 }}
+            >
+              Notifications
+            </Button>
+            <Button
+              variant="outlined"
+              size="small"
               startIcon={<SettingsIcon />}
               onClick={handleOpenConfig}
               disabled={!guild.botInstalled}
