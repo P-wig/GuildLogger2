@@ -188,7 +188,16 @@ minutes are refused so a captured request cannot be replayed.
 both transports. Anniversary runs are claimed once per guild per UTC day before anything is
 sent, so neither the REST endpoint nor `/anniversary` can be used to repeat them. The REST
 triggers require the `moderator` tier and the reminders trigger is scoped to the caller's
-guild; the hourly scheduler is the only thing that spans guilds.
+guild; the background poller is the only thing that spans guilds.
+
+**Event reminders.** `discord.ReminderService` DMs "Maybe" attendees at T-1h. Time-driven work
+keeps no state in memory: a poller (every minute, plus once at startup) asks Mongo for events
+starting within the hour and atomically leases one (`reminderLeaseUntil`, `reminderAttempts`).
+Each DM is recorded in `remindedIds`, and `reminderSentAt` is set once everyone is delivered or
+3 attempts are used. A crash or restart therefore resumes without re-DMing anyone, and the REST
+trigger and multiple instances share the same lease. This assumes an always-on process: a host
+that sleeps cannot run the poller, so on such a host an external cron would have to call
+`RunDue`.
 
 ### Event Voice Permissions
 

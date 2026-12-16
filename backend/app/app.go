@@ -180,6 +180,7 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	tokenService := discord.NewTokenService(userRepo, oauthClient)
 	// notificationService sends guild-wide announcements for both transports.
 	notificationService := discord.NewNotificationService(guildRepo, memberRepo, botClient)
+	reminderService := discord.NewReminderService(eventsRepo, botClient)
 	// memberSyncService mirrors Discord members and roles; access tiers are derived from them.
 	memberSyncService := discord.NewMemberSyncService(guildRepo, memberRepo, botClient)
 
@@ -206,14 +207,13 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	routes.RegisterGuildsProtected(protected, guildRepo, memberRepo, eventsRepo, eventReportRepo, oauthClient, botClient, tokenService, memberSyncService, eventService)
 	routes.RegisterEventsProtected(protected, eventsRepo, eventReportRepo, guildRepo, memberRepo, botClient, eventService)
 	routes.RegisterMembersProtected(protected, guildRepo, memberRepo, statsService)
-	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, botClient, eventsRepo, notificationService)
+	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, notificationService, reminderService)
 
-	// Start the hourly reminder scheduler. It aligns its first tick to the top of
-	// the next clock hour so reminders always fire on the hour boundary regardless
-	// of when the server was started. schedulerCancel is called in cleanup to stop
-	// the goroutine cleanly on shutdown.
+	// Background jobs share one cancel so shutdown stops them together.
 	schedulerCtx, schedulerCancel := context.WithCancel(context.Background())
-	routes.StartReminderScheduler(schedulerCtx, eventsRepo, botClient, e.Logger)
+	// Polling keeps reminders within a minute of T-1h and, because all progress is in Mongo,
+	// the first pass after a restart resumes whatever was interrupted.
+	reminderService.Start(schedulerCtx, discord.ReminderPollInterval, e.Logger)
 	// Re-sync member roles periodically so a role removed in Discord cannot keep granting
 	// access here until an owner remembers to press Sync.
 	memberSyncService.Start(schedulerCtx, memberSyncInterval, e.Logger)

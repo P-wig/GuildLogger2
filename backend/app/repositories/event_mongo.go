@@ -39,6 +39,9 @@ type eventDoc struct {
 	Capacity              int         `bson:"capacity"`
 	CutoffAt              *time.Time  `bson:"cutoffAt,omitempty"`
 	ReminderSentAt        *time.Time  `bson:"reminderSentAt,omitempty"`
+	RemindedIDs           []string    `bson:"remindedIds,omitempty"`
+	ReminderAttempts      int         `bson:"reminderAttempts"`
+	ReminderLeaseUntil    *time.Time  `bson:"reminderLeaseUntil,omitempty"`
 	ModMailSentAt         *time.Time  `bson:"modMailSentAt,omitempty"`
 	ModMailCount          int         `bson:"modMailCount"`
 	StartedAt             *time.Time  `bson:"startedAt,omitempty"`
@@ -99,6 +102,9 @@ func toEventDoc(event *Event) (*eventDoc, error) {
 		Capacity:              event.Capacity,
 		CutoffAt:              event.CutoffAt,
 		ReminderSentAt:        event.ReminderSentAt,
+		RemindedIDs:           event.RemindedIDs,
+		ReminderAttempts:      event.ReminderAttempts,
+		ReminderLeaseUntil:    event.ReminderLeaseUntil,
 		ModMailSentAt:         event.ModMailSentAt,
 		ModMailCount:          event.ModMailCount,
 		StartedAt:             event.StartedAt,
@@ -142,6 +148,9 @@ func fromEventDoc(doc *eventDoc) (*Event, error) {
 		Capacity:              doc.Capacity,
 		CutoffAt:              doc.CutoffAt,
 		ReminderSentAt:        doc.ReminderSentAt,
+		RemindedIDs:           doc.RemindedIDs,
+		ReminderAttempts:      doc.ReminderAttempts,
+		ReminderLeaseUntil:    doc.ReminderLeaseUntil,
 		ModMailSentAt:         doc.ModMailSentAt,
 		ModMailCount:          doc.ModMailCount,
 		StartedAt:             doc.StartedAt,
@@ -450,33 +459,46 @@ func (r *MongoEventRepository) RemoveDecline(ctx context.Context, eventID, disco
 	return r.removeFromList(ctx, eventID, discordID, "notAttendingIds", ErrNotDeclined)
 }
 
-func (r *MongoEventRepository) FindUpcomingForReminders(ctx context.Context, now, cutoff time.Time) ([]Event, error) {
+func (r *MongoEventRepository) ClaimDueReminder(ctx context.Context, guildID string, now time.Time, lead, lease time.Duration, maxAttempts int) (*Event, error) {
 	filter := bson.M{
-		"scheduledAt":     bson.M{"$gt": now, "$lte": cutoff},
+		"scheduledAt":     bson.M{"$gt": now, "$lte": now.Add(lead)},
 		"reminderEnabled": true,
 		"reminderSentAt":  nil,
 		"status":          bson.M{"$ne": EventStatusClosed},
 		"maybeIds.0":      bson.M{"$exists": true},
+		// $not also matches a missing field, which events created before this feature lack.
+		"reminderLeaseUntil": bson.M{"$not": bson.M{"$gt": now}},
+		"reminderAttempts":   bson.M{"$not": bson.M{"$gte": maxAttempts}},
 	}
-	cursor, err := db.EventsCollection(r.database).Find(ctx, filter)
+	if guildID != "" {
+		filter["guildId"] = guildID
+	}
+	update := bson.M{
+		"$set": bson.M{"reminderLeaseUntil": now.Add(lease)},
+		"$inc": bson.M{"reminderAttempts": 1},
+	}
+	opts := options.FindOneAndUpdate().
+		SetReturnDocument(options.After).
+		SetSort(bson.D{{Key: "scheduledAt", Value: 1}})
+
+	var doc eventDoc
+	err := db.EventsCollection(r.database).FindOneAndUpdate(ctx, filter, update, opts).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer cursor.Close(ctx)
+	return fromEventDoc(&doc)
+}
 
-	var results []Event
-	for cursor.Next(ctx) {
-		var doc eventDoc
-		if err := cursor.Decode(&doc); err != nil {
-			continue
-		}
-		event, err := fromEventDoc(&doc)
-		if err != nil {
-			continue
-		}
-		results = append(results, *event)
-	}
-	return results, cursor.Err()
+func (r *MongoEventRepository) MarkReminderDelivered(ctx context.Context, eventID, discordID string) error {
+	_, err := db.EventsCollection(r.database).UpdateOne(
+		ctx,
+		bson.M{"_id": eventID},
+		bson.M{"$addToSet": bson.M{"remindedIds": discordID}},
+	)
+	return err
 }
 
 func (r *MongoEventRepository) MarkReminderSent(ctx context.Context, eventID string, sentAt time.Time) error {

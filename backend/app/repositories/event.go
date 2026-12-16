@@ -77,6 +77,11 @@ type Event struct {
 	LobbyMoveChannelID string     `bson:"lobbyMoveChannelId,omitempty"     json:"-"`
 	CutoffAt           *time.Time `bson:"cutoffAt,omitempty"               json:"cutoffAt,omitempty"`
 	ReminderSentAt     *time.Time `bson:"reminderSentAt,omitempty"         json:"reminderSentAt,omitempty"`
+	// RemindedIDs, ReminderAttempts and ReminderLeaseUntil let an interrupted reminder run resume
+	// without re-DMing anyone and bound how often a failing run is retried.
+	RemindedIDs        []string   `bson:"remindedIds,omitempty"            json:"-"`
+	ReminderAttempts   int        `bson:"reminderAttempts"                 json:"-"`
+	ReminderLeaseUntil *time.Time `bson:"reminderLeaseUntil,omitempty"     json:"-"`
 	ModMailSentAt      *time.Time `bson:"modMailSentAt,omitempty"          json:"modMailSentAt,omitempty"`
 	ModMailCount       int        `bson:"modMailCount"                     json:"modMailCount"`
 	StartedAt          *time.Time `bson:"startedAt,omitempty"              json:"startedAt,omitempty"`
@@ -138,11 +143,16 @@ type EventRepository interface {
 	// GetLiveEventCounts returns count of open/active events from the events collection.
 	GetLiveEventCounts(ctx context.Context, guildID string) (openOrActiveCount int64, err error)
 
-	// FindUpcomingForReminders returns events with scheduledAt in (now, cutoff) that have at
-	// least one maybe RSVP and have not yet had a reminder sent (reminderSentAt == nil).
-	FindUpcomingForReminders(ctx context.Context, now, cutoff time.Time) ([]Event, error)
+	// ClaimDueReminder atomically leases one event that starts within lead of now, has a maybe RSVP,
+	// is not yet marked sent, has no live lease and has used fewer than maxAttempts. The returned
+	// event carries the incremented attempt count. guildID is optional. Returns (nil, nil) when
+	// nothing is due, so concurrent runners and crashed runs can never process an event twice at once.
+	ClaimDueReminder(ctx context.Context, guildID string, now time.Time, lead, lease time.Duration, maxAttempts int) (*Event, error)
 
-	// MarkReminderSent sets reminderSentAt on an event to record that reminders were dispatched.
+	// MarkReminderDelivered records that discordID was DM'd so a retry skips them.
+	MarkReminderDelivered(ctx context.Context, eventID, discordID string) error
+
+	// MarkReminderSent sets reminderSentAt, ending the event's reminder work.
 	MarkReminderSent(ctx context.Context, eventID string, sentAt time.Time) error
 
 	// SetLobbyMoveChannel records (or, with an empty channelID, clears) the lobby channel on which
