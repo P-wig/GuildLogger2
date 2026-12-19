@@ -51,25 +51,9 @@ func RegisterEventsProtected(
 	g.GET("/event-reports", listEventReportsHandler(reportRepo, guildRepo, memberRepo))
 }
 
-// ErrResponseWritten is returned by a helper that has already written its HTTP response. The
-// handler must return it unchanged: c.JSON itself returns nil on success, so returning that
-// would look like "authorized" and let the handler carry on after a 401/403/404 was sent.
-var ErrResponseWritten = errors.New("response already written")
-
-func writeJSON(c echo.Context, status int, body interface{}) error {
-	if err := c.JSON(status, body); err != nil {
-		return err
-	}
-	return ErrResponseWritten
-}
-
-func writeError(c echo.Context, status int, message string) error {
-	return writeJSON(c, status, map[string]interface{}{"ok": false, "error": message})
-}
-
 // authorizeGuild resolves the caller's session and verifies they hold at least minTier in
-// guildID. On failure it has already written the response and returns a non-nil error as the
-// third value, which the handler must return.
+// guildID. On failure it returns a non-nil error (an apiError) as the third value, which the
+// handler must return; the error handler renders it.
 func authorizeGuild(
 	c echo.Context,
 	guildRepo repositories.GuildRepository,
@@ -79,21 +63,21 @@ func authorizeGuild(
 ) (*repositories.Guild, *session.Claims, error) {
 	claims, ok := c.Get("user").(*session.Claims)
 	if !ok || claims == nil {
-		return nil, nil, writeError(c, http.StatusUnauthorized, "missing session")
+		return nil, nil, apiErr(http.StatusUnauthorized, "missing session")
 	}
 	if guildID == "" {
-		return nil, nil, writeError(c, http.StatusBadRequest, "guildId is required")
+		return nil, nil, apiErr(http.StatusBadRequest, "guildId is required")
 	}
 	ctx := c.Request().Context()
 	guild, err := guildRepo.FindByGuildID(ctx, guildID)
 	if err != nil {
-		return nil, nil, writeError(c, http.StatusInternalServerError, "database error")
+		return nil, nil, apiErr(http.StatusInternalServerError, "database error")
 	}
 	if guild == nil {
-		return nil, nil, writeError(c, http.StatusNotFound, "guild not found")
+		return nil, nil, apiErr(http.StatusNotFound, "guild not found")
 	}
 	if getGuildMemberTier(ctx, memberRepo, guildID, guild, claims.DiscordID) < minTier {
-		return nil, nil, writeError(c, http.StatusForbidden, "access denied")
+		return nil, nil, apiErr(http.StatusForbidden, "access denied")
 	}
 	return guild, claims, nil
 }
@@ -108,14 +92,14 @@ func loadAuthorizedEvent(
 ) (*repositories.Event, *session.Claims, error) {
 	eventID := strings.TrimSpace(c.Param("eventId"))
 	if eventID == "" {
-		return nil, nil, writeError(c, http.StatusBadRequest, "eventId is required")
+		return nil, nil, apiErr(http.StatusBadRequest, "eventId is required")
 	}
 	event, err := eventRepo.FindByID(c.Request().Context(), eventID)
 	if err != nil {
-		return nil, nil, writeError(c, http.StatusInternalServerError, "database error")
+		return nil, nil, apiErr(http.StatusInternalServerError, "database error")
 	}
 	if event == nil {
-		return nil, nil, writeError(c, http.StatusNotFound, "event not found")
+		return nil, nil, apiErr(http.StatusNotFound, "event not found")
 	}
 	_, claims, resp := authorizeGuild(c, guildRepo, memberRepo, event.GuildID, minTier)
 	if resp != nil {

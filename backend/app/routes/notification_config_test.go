@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,8 +88,8 @@ func putNotificationConfig(t *testing.T, repo *fakeConfigGuilds, discordID, body
 	c.SetParamNames("guildId")
 	c.SetParamValues("g1")
 	c.Set("user", &session.Claims{DiscordID: discordID})
-	if err := updateNotificationConfigHandler(repo, noMembers{})(c); err != nil && !errors.Is(err, ErrResponseWritten) {
-		t.Fatal(err)
+	if err := updateNotificationConfigHandler(repo, noMembers{})(c); err != nil {
+		HTTPErrorHandler(e)(err, c)
 	}
 	return rec
 }

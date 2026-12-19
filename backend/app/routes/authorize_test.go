@@ -12,9 +12,9 @@ import (
 	"github.com/P-wig/GuildLogger2/backend/app/session"
 )
 
-// A denial must return a non-nil error: c.JSON returns nil on success, so a helper that returned
-// it directly let every handler carry on after sending a 401/403/404.
-func TestAuthorizeGuildDenialStopsTheHandler(t *testing.T) {
+// A denial must be a non-nil error so the handler stops. Returning c.JSON(...) from the helper
+// was nil on success, which let every handler carry on after a 401/403/404.
+func TestAuthorizeGuildDenialReturnsAnError(t *testing.T) {
 	guild := &repositories.Guild{GuildID: "g1", OwnerDiscordID: "owner"}
 	cases := []struct {
 		name     string
@@ -32,17 +32,14 @@ func TestAuthorizeGuildDenialStopsTheHandler(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := echo.New()
-			rec := httptest.NewRecorder()
-			c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+			c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRecorder())
 			if tc.user != nil {
 				c.Set("user", tc.user)
 			}
 			_, _, err := authorizeGuild(c, &fakeConfigGuilds{guild: tc.guild}, noMembers{}, tc.guildID, tc.tier)
-			if !errors.Is(err, ErrResponseWritten) {
-				t.Fatalf("err = %v, want ErrResponseWritten", err)
-			}
-			if rec.Code != tc.wantCode {
-				t.Fatalf("status = %d, want %d", rec.Code, tc.wantCode)
+			var ae *apiError
+			if !errors.As(err, &ae) || ae.status != tc.wantCode {
+				t.Fatalf("err = %v, want apiError with status %d", err, tc.wantCode)
 			}
 		})
 	}
