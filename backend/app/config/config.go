@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -28,6 +29,14 @@ type Config struct {
 	// AppURL is the base URL of the frontend application, used to generate browser links.
 	// Defaults to http://localhost:5173 in development.
 	AppURL string
+	// TrustProxyHeaders takes the client IP from X-Forwarded-For. Enable only behind a reverse
+	// proxy that sets it; otherwise clients can spoof the header to dodge per-IP rate limits.
+	TrustProxyHeaders bool
+	// Requests allowed per minute; 0 disables that limit.
+	RateLimitAuthPerMin   int // POST /api/auth/discord/login, per IP
+	RateLimitPublicPerMin int // event-log link endpoints, per IP
+	RateLimitWritePerMin  int // every non-GET request on the JWT-guarded API, per user
+	RateLimitHeavyPerMin  int // sync, mod-mail and notification runs, per user per target
 }
 
 func Load() Config {
@@ -59,6 +68,12 @@ func Load() Config {
 		DiscordPublicKey:    getenv("DISCORD_PUBLIC_KEY", ""),
 		OpsToken:            getenv("OPS_TOKEN", ""),
 		AppURL:              getenv("APP_URL", "http://localhost:5173"),
+
+		TrustProxyHeaders:     getenv("TRUST_PROXY_HEADERS", "") == "true",
+		RateLimitAuthPerMin:   getenvInt("RATE_LIMIT_AUTH_PER_MIN", 10),
+		RateLimitPublicPerMin: getenvInt("RATE_LIMIT_PUBLIC_PER_MIN", 30),
+		RateLimitWritePerMin:  getenvInt("RATE_LIMIT_WRITE_PER_MIN", 60),
+		RateLimitHeavyPerMin:  getenvInt("RATE_LIMIT_HEAVY_PER_MIN", 5),
 	}
 }
 
@@ -87,6 +102,16 @@ func ValidateOAuthConfig(cfg Config) error {
 func getenv(k, d string) string {
 	v := strings.TrimSpace(os.Getenv(k))
 	if v == "" {
+		return d
+	}
+	return v
+}
+
+// getenvInt falls back to the default for an unset, malformed or negative value, so a typo
+// leaves the default limit in force instead of silently removing it.
+func getenvInt(k string, d int) int {
+	v, err := strconv.Atoi(getenv(k, ""))
+	if err != nil || v < 0 {
 		return d
 	}
 	return v

@@ -66,6 +66,12 @@ func CreateApp() (*echo.Echo, func() error, error) {
 
 	e := echo.New()
 	e.HTTPErrorHandler = routes.HTTPErrorHandler(e)
+	// Per-IP limits are only as good as the IP: by default ignore client-supplied forwarding headers.
+	if cfg.TrustProxyHeaders {
+		e.IPExtractor = echo.ExtractIPFromXFFHeader()
+	} else {
+		e.IPExtractor = echo.ExtractIPDirect()
+	}
 	e.Logger.SetLevel(gommonlog.INFO)
 
 	if len(cfg.SecretKey) < minSecretKeyLength {
@@ -116,7 +122,9 @@ func CreateApp() (*echo.Echo, func() error, error) {
 			echo.HeaderAccept,
 			echo.HeaderAuthorization,
 		},
+		ExposeHeaders: []string{"Retry-After"},
 	}))
+	e.Use(routes.PublicRateLimit(cfg))
 
 	mongoClient, database, err := db.InitMongo(cfg.MongoURI, cfg.MongoDB)
 	if err != nil {
@@ -202,7 +210,7 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	// jwtMiddleware guards any route group that requires an authenticated session.
 	// Routes registered on `protected` will reject requests without a valid JWT.
 	jwtMiddleware := appmiddleware.JWTMiddleware(cfg)
-	protected := e.Group("/api", jwtMiddleware)
+	protected := e.Group("/api", jwtMiddleware, routes.ProtectedRateLimit(cfg))
 
 	// Non-protected routes: no JWT required, accessible to anyone.
 	routes.RegisterRoot(e)
@@ -217,7 +225,7 @@ func CreateApp() (*echo.Echo, func() error, error) {
 	routes.RegisterGuildsProtected(protected, guildRepo, memberRepo, eventsRepo, eventReportRepo, oauthClient, botClient, tokenService, memberSyncService, eventService)
 	routes.RegisterEventsProtected(protected, eventsRepo, eventReportRepo, guildRepo, memberRepo, botClient, eventService)
 	routes.RegisterMembersProtected(protected, guildRepo, memberRepo, statsService)
-	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, notificationService, reminderService)
+	routes.RegisterNotificationsProtected(protected, guildRepo, memberRepo, notificationService)
 
 	// Background jobs run on one scheduler so they share panic isolation and one shutdown.
 	// Every job runs at startup too, which resumes whatever a previous process left half-done.

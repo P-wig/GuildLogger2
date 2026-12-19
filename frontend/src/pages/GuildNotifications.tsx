@@ -57,8 +57,6 @@ export const GuildNotifications = () => {
 
   const [runningAnniv, setRunningAnniv] = useState(false);
   const [annivResult, setAnnivResult] = useState<{ severity: "success" | "info" | "error"; text: string } | null>(null);
-  const [runningReminders, setRunningReminders] = useState(false);
-  const [reminderResult, setReminderResult] = useState<{ severity: "success" | "info" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     if (!guildId) return;
@@ -177,27 +175,6 @@ export const GuildNotifications = () => {
     }
   };
 
-  const handleRunReminders = async () => {
-    if (!guildId) return;
-    setRunningReminders(true);
-    setReminderResult(null);
-    try {
-      const { data } = await guildsApi.runReminders(guildId);
-      const failed = data.failed?.length ?? 0;
-      setReminderResult({
-        severity: failed > 0 ? "error" : data.processed === 0 ? "info" : "success",
-        text:
-          data.processed === 0
-            ? "No events needed a reminder right now."
-            : `Sent ${data.reminded} reminder${data.reminded === 1 ? "" : "s"} for ${data.processed} event${data.processed === 1 ? "" : "s"}${failed > 0 ? `; ${failed} failed (will retry automatically)` : ""}.`,
-      });
-    } catch (err) {
-      setReminderResult({ severity: "error", text: errorMessage(err, "Failed to run event reminders.") });
-    } finally {
-      setRunningReminders(false);
-    }
-  };
-
   return (
     <Box sx={{ maxWidth: 800, mx: "auto" }}>
       <Stack direction="row" alignItems="center" spacing={2} sx={{ mb: 3 }}>
@@ -252,20 +229,6 @@ export const GuildNotifications = () => {
                 </LoadingButton>
               </Box>
             </Stack>
-          </CardContent>
-        </Card>
-
-        <Card variant="outlined">
-          <CardContent>
-            <Typography variant="h6" gutterBottom>Event reminders</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Members who answered "Maybe" automatically get a DM about an hour before the event starts. There is
-              nothing to configure; use the button below to send any that are due right now.
-            </Typography>
-            {reminderResult && <Alert severity={reminderResult.severity} sx={{ mb: 2 }}>{reminderResult.text}</Alert>}
-            <LoadingButton variant="outlined" loading={runningReminders} onClick={handleRunReminders}>
-              Send due reminders now
-            </LoadingButton>
           </CardContent>
         </Card>
 

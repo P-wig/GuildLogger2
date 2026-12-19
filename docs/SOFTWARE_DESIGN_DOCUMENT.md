@@ -187,8 +187,7 @@ minutes are refused so a captured request cannot be replayed.
 **Manual notifications.** `discord.NotificationService` sends guild-wide announcements for
 both transports. Anniversary runs are claimed once per guild per UTC day before anything is
 sent, so neither the REST endpoint, `/anniversary` nor the scheduled job can repeat them. The
-REST triggers require the `moderator` tier and the reminders trigger is scoped to the caller's
-guild; the scheduled jobs are the only thing that spans guilds.
+REST trigger requires the `moderator` tier; the scheduled jobs are the only thing that spans guilds.
 
 **Background jobs.** `scheduler.Scheduler` runs named jobs (`name`, `interval`, `run(ctx)`),
 each on its own goroutine. Every job runs once at startup and then on its interval, a panic is
@@ -203,8 +202,9 @@ in-memory state, so they stay correct across restarts and across instances.
 keeps no state in memory: the `event-reminders` job asks Mongo for events
 starting within the hour and atomically leases one (`reminderLeaseUntil`, `reminderAttempts`).
 Each DM is recorded in `remindedIds`, and `reminderSentAt` is set once everyone is delivered or
-3 attempts are used. A crash or restart therefore resumes without re-DMing anyone, and the REST
-trigger and multiple instances share the same lease. This assumes an always-on process: a host
+3 attempts are used. A crash or restart therefore resumes without re-DMing anyone, and multiple
+instances share the same lease. Reminders are automatic only and cover non-quick event types:
+`CreateEvent` sets `reminderEnabled` to false for quick types. This assumes an always-on process: a host
 that sleeps cannot run the scheduler, so on such a host an external cron would have to call
 `RunDue`.
 

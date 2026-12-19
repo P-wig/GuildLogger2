@@ -160,15 +160,6 @@ func (h *InteractionHandler) handleCommand(c echo.Context, i *Interaction) error
 	if i.Data == nil {
 		return c.JSON(http.StatusOK, ephemeralMsg("Unknown command."))
 	}
-	// Enforce designated command channel if one is configured for this guild.
-	if i.GuildID != "" {
-		ctx := c.Request().Context()
-		if guild, err := h.guildRepo.FindByGuildID(ctx, i.GuildID); err == nil && guild != nil {
-			if ch := guild.EventConfig.CommandChannelID; ch != "" && i.ChannelID != ch {
-				return c.JSON(http.StatusOK, ephemeralMsg(fmt.Sprintf("⚠️ This command can only be used in <#%s>.", ch)))
-			}
-		}
-	}
 	switch i.Data.Name {
 	case "event":
 		var subName string

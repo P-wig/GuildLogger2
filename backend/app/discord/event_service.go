@@ -139,6 +139,8 @@ func (s *EventService) CreateEvent(ctx context.Context, p CreateEventParams) (*r
 		NotAttendingIDs: []string{},
 		ChannelID:       channelID,
 		Capacity:        capacity,
+		// Quick events have no Maybe list, so there is nobody to remind.
+		ReminderEnabled: !isQuick,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}

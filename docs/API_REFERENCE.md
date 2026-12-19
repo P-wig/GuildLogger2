@@ -379,8 +379,7 @@ Request body:
   ],
   "voiceCategoryId": "discord_category_id",
   "lobbyChannelId": "discord_voice_channel_id",
-  "logsChannelId": "discord_text_channel_id",
-  "commandChannelId": "discord_text_channel_id"
+  "logsChannelId": "discord_text_channel_id"
 }
 ```
 
@@ -395,9 +394,6 @@ Request body:
 - `lobbyChannelId` (optional): voice channel members are returned to when an event's channel is closed.
 - `logsChannelId` (optional): text channel where submitted event logs are posted as embeds.
   Log embeds are edited in place when a log is updated and deleted when a log is deleted.
-- `commandChannelId` (optional): when set, **all** slash commands are rejected outside this
-  channel. Leave blank to allow commands anywhere. This is a coarser gate than the per-event-type
-  `channelId` above and applies in addition to it.
 
 Response (200):
 ```json
@@ -914,6 +910,7 @@ Field notes:
 - `announcementMessageId`: Discord message ID of the RSVP embed; used to re-render it in place.
 - `voiceChannelId` / `voiceMemberIds`: set when the event is started and snapshotted when it ends.
 - `reminderSentAt`: set when the 1-hour reminder work for `maybeIds` is finished (all delivered, or retries exhausted).
+- `reminderEnabled`: true for non-quick event types only; quick events are never reminded.
 
 Response (401): missing, invalid, or expired token.
 Response (403): caller is not a member of the event's guild.
@@ -1080,50 +1077,19 @@ Response (404): guild not found.
 Response (422): no notification channel configured for this guild.
 Response (502): one or more Discord channel messages failed to send (partial success reported in `failed` array).
 
-### Event Notifications
+### Event Reminders
 
-#### POST /api/notifications/events/reminders/run
+There is no endpoint for reminders; they are sent only by the `event-reminders` background job.
+An event is due once it starts within the next hour (`scheduledAt` <= now + 1h), is not closed,
+has `reminderEnabled` true, has at least one "Maybe" RSVP and has not been marked sent. Events
+of quick event types are created with `reminderEnabled` false and are never reminded; events
+created before this flag was set are not reminded either. Each due event is leased atomically,
+then every `maybeIds` member who has not already been DM'd (`remindedIds`) is sent a Discord DM.
 
-Runs a reminder pass for the given guild now. An event is due once it starts within the next
-hour (`scheduledAt` <= now + 1h), is not closed, has at least one "Maybe" RSVP and has not been
-marked sent. Each due event is leased atomically, then every `maybeIds` member who has not
-already been DM'd (`remindedIds`) is sent a Discord DM. Requires the moderator tier or higher,
-and only touches events belonging to `guildId`.
-
-Because only non-quick event types expose a Maybe button, quick events are never eligible.
-There is no event-type name filter.
-
-The same pass runs automatically every minute for every guild and once at startup, so a
-reminder lands within about a minute of T-1h and an interrupted run resumes after a restart.
-The lease means this endpoint and the scheduled job (or a second instance) never send the same DM
-twice. A failed DM is retried on later passes, up to 3 attempts per event, then given up on.
-Events already leased by another run are skipped, so `processed` can be 0.
-
-Request body:
-```json
-{
-  "guildId": "..."
-}
-```
-
-Response (200):
-```json
-{
-  "ok": true,
-  "processed": 2,
-  "reminded": 7,
-  "failed": []
-}
-```
-
-- `processed`: number of events scanned.
-- `reminded`: total DMs sent across all events.
-- `failed`: Discord IDs for which DM delivery failed.
-
-Response (400): `guildId` missing or invalid.
-Response (401): missing, invalid, or expired token.
-Response (403): caller is not a moderator or owner of the guild.
-Response (404): guild not found.
+The job runs every minute for every guild and once at startup, so a reminder lands within about
+a minute of T-1h and an interrupted run resumes after a restart. The lease means a second
+instance never sends the same DM twice. A failed DM is retried on later passes, up to 3
+attempts per event, then given up on.
 
 ## Response Format Guidance
 
@@ -1145,6 +1111,28 @@ Error shape:
 }
 ```
 
+## Rate Limiting
+
+Limits are per minute (token bucket, so a burst up to the limit is allowed) and configurable; see
+[CONFIGURATION.md](CONFIGURATION.md).
+
+| Scope | Applies to | Default |
+|---|---|---|
+| Client IP | `POST /api/auth/discord/login` | 10 |
+| Client IP | `GET /api/event-log/validate`, `POST /api/event-log/submit` | 30 |
+| User | every non-GET request on the authenticated API | 60 |
+| User per guild/event | `POST /api/guilds/:guildId/members/sync`, `POST /api/events/:eventId/mod-mail` | 5 |
+| User | `POST /api/notifications/members/anniversaries/run` | 5 |
+
+The notification run endpoints take the guild from the request body, so their limit is per user.
+Health checks, the ops endpoint and `POST /api/interactions` (signature-verified, called by Discord) are not limited.
+
+A limited request gets `429 Too Many Requests` with a `Retry-After` header in whole seconds:
+
+```json
+{ "ok": false, "error": "too many requests, try again in 12s", "retryAfter": 12 }
+```
+
 ## Error Codes
 
 - 200: successful read/update operation
@@ -1154,6 +1142,7 @@ Error shape:
 - 403: authenticated but unauthorized
 - 404: resource not found
 - 409: state conflict
+- 429: rate limit exceeded; see Rate Limiting
 - 500: internal server error
 - 422: precondition not met (e.g. bot not yet installed in guild)
 - 502: upstream Discord API error

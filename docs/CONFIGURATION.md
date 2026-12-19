@@ -20,7 +20,13 @@ Configuration reference for GuildLogger2 (Go backend, React frontend, MongoDB, D
 | DISCORD_API_BASE_URL | https://discord.com/api/v10 | No | Discord REST API base URL |
 | DISCORD_OAUTH_SCOPES | identify guilds | No | Space-separated OAuth2 scopes |
 | OPS_TOKEN | — | No | Shared secret for `GET /api/internal/jobs` (sent as the `X-Ops-Token` header). Empty disables that endpoint. Use a long random value; under 32 characters logs a startup warning. |
+| TRUST_PROXY_HEADERS | false | No | Set `true` only behind a reverse proxy that sets `X-Forwarded-For`. When false the client IP is the TCP peer address, so per-IP rate limits cannot be dodged with a forged header, but behind a proxy every client then shares the proxy's IP. |
+| RATE_LIMIT_AUTH_PER_MIN | 10 | No | `POST /api/auth/discord/login` requests per minute per client IP. `0` disables. |
+| RATE_LIMIT_PUBLIC_PER_MIN | 30 | No | `GET /api/event-log/validate` and `POST /api/event-log/submit` requests per minute per client IP. `0` disables. |
+| RATE_LIMIT_WRITE_PER_MIN | 60 | No | Non-GET requests per minute per signed-in user across the JWT-guarded API. `0` disables. |
+| RATE_LIMIT_HEAVY_PER_MIN | 5 | No | Member sync, event mod-mail and the two notification run endpoints, per minute per user per guild (or event). `0` disables. |
 
+Rate limits use a per-process token bucket: with several backend instances each enforces its own copy. A missing, malformed or negative value uses the default.
 The backend will refuse to start if `SECRET_KEY`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, or `DISCORD_REDIRECT_URI` are missing.
 
 ### Local development values

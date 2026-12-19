@@ -44,7 +44,7 @@ func TestStrangerIsDeniedOnEveryGuildScopedRoute(t *testing.T) {
 	RegisterEventsProtected(g, events, nil, guilds, members, nil, nil)
 	RegisterGuildsProtected(g, guilds, members, events, nil, nil, nil, nil, nil, nil)
 	RegisterMembersProtected(g, guilds, members, nil)
-	RegisterNotificationsProtected(g, guilds, members, discord.NewNotificationService(guilds, members, nil), discord.NewReminderService(events, nil))
+	RegisterNotificationsProtected(g, guilds, members, discord.NewNotificationService(guilds, members, nil))
 
 	routes := []struct{ method, path string }{
 		{"POST", "/api/events"},
@@ -76,7 +76,6 @@ func TestStrangerIsDeniedOnEveryGuildScopedRoute(t *testing.T) {
 		{"DELETE", "/api/guilds/g1/active-events/ev1"},
 		{"GET", "/api/members/u1/stats?guildId=g1"},
 		{"POST", "/api/notifications/members/anniversaries/run"},
-		{"POST", "/api/notifications/events/reminders/run"},
 	}
 
 	for _, r := range routes {
